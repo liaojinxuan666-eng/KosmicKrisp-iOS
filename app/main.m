@@ -1,14 +1,33 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 #include <stdio.h>
 #include <unistd.h>
 
 extern int vk_smoke_main(int argc, char **argv);
+extern int vk_tri_init(const char *icd_path, void *ca_metal_layer, uint32_t width, uint32_t height);
+extern int vk_tri_draw_frame(float angle);
+
+@interface MetalHostView : UIView
+@end
+
+@implementation MetalHostView
++ (Class)layerClass {
+    return [CAMetalLayer class];
+}
+@end
 
 @interface TestViewController : UIViewController
+@property (nonatomic, strong) MetalHostView *metalView;
+@property (nonatomic, strong) UILabel *fpsLabel;
 @property (nonatomic, strong) UITextView *logView;
+@property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic, strong) dispatch_source_t readSource;
 @property (nonatomic, assign) int pipeReadFd;
+@property (nonatomic, assign) float angle;
+@property (nonatomic, assign) CFTimeInterval lastFpsTime;
+@property (nonatomic, assign) int frameCount;
+@property (nonatomic, assign) BOOL started;
 @end
 
 @implementation TestViewController
@@ -17,45 +36,107 @@ extern int vk_smoke_main(int argc, char **argv);
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.06 blue:0.08 alpha:1.0];
 
-    UIButton *runBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [runBtn setTitle:@"Re-run Test" forState:UIControlStateNormal];
-    runBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
-    [runBtn addTarget:self action:@selector(runTest) forControlEvents:UIControlEventTouchUpInside];
+    self.fpsLabel = [[UILabel alloc] init];
+    self.fpsLabel.text = @"Initializing Vulkan...";
+    self.fpsLabel.textColor = [UIColor whiteColor];
+    self.fpsLabel.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightBold];
 
     UIButton *copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [copyBtn setTitle:@"Copy Log" forState:UIControlStateNormal];
-    copyBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    copyBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15];
     [copyBtn addTarget:self action:@selector(copyLog) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[runBtn, copyBtn]];
+    UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[self.fpsLabel, copyBtn]];
     bar.axis = UILayoutConstraintAxisHorizontal;
-    bar.distribution = UIStackViewDistributionFillEqually;
+    bar.distribution = UIStackViewDistributionEqualSpacing;
     bar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:bar];
+
+    self.metalView = [[MetalHostView alloc] init];
+    self.metalView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.metalView.layer.borderColor = [UIColor colorWithWhite:0.25 alpha:1.0].CGColor;
+    self.metalView.layer.borderWidth = 1.0;
+    [self.view addSubview:self.metalView];
 
     self.logView = [[UITextView alloc] init];
     self.logView.editable = NO;
     self.logView.backgroundColor = [UIColor blackColor];
     self.logView.textColor = [UIColor colorWithRed:0.25 green:0.95 blue:0.45 alpha:1.0];
-    self.logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    self.logView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     self.logView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.logView];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [bar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [bar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:6],
         [bar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
         [bar.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [bar.heightAnchor constraintEqualToConstant:40],
+        [bar.heightAnchor constraintEqualToConstant:34],
 
-        [self.logView.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:8],
+        [self.metalView.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:6],
+        [self.metalView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
+        [self.metalView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [self.metalView.heightAnchor constraintEqualToAnchor:safe.heightAnchor multiplier:0.45],
+
+        [self.logView.topAnchor constraintEqualToAnchor:self.metalView.bottomAnchor constant:8],
         [self.logView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
         [self.logView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
         [self.logView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
     ]];
 
     [self setupLogRedirect];
-    [self runTest];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.started || self.metalView.bounds.size.width <= 0) return;
+    self.started = YES;
+
+    CGFloat scale = [UIScreen mainScreen].scale;
+    CAMetalLayer *ml = (CAMetalLayer *)self.metalView.layer;
+    ml.contentsScale = scale;
+    uint32_t w = (uint32_t)(self.metalView.bounds.size.width * scale);
+    uint32_t h = (uint32_t)(self.metalView.bounds.size.height * scale);
+    ml.drawableSize = CGSizeMake(w, h);
+
+    NSString *dylibPath = [[[NSBundle mainBundle] privateFrameworksPath]
+                           stringByAppendingPathComponent:@"libvulkan_kosmickrisp.dylib"];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char *argv_arr[2] = { "vk_smoke_test", (char *)dylibPath.UTF8String };
+        vk_smoke_main(2, argv_arr);
+
+        int rc = vk_tri_init(dylibPath.UTF8String, (__bridge void *)ml, w, h);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (rc == 0) {
+                self.lastFpsTime = CACurrentMediaTime();
+                self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFrame:)];
+                [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+            } else {
+                self.fpsLabel.text = @"Graphics Init Failed (see log)";
+                self.fpsLabel.textColor = [UIColor systemRedColor];
+            }
+        });
+    });
+}
+
+- (void)onFrame:(CADisplayLink *)link {
+    self.angle += 0.03f;
+    if (vk_tri_draw_frame(self.angle) != 0) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+        self.fpsLabel.text = @"Render Error (see log)";
+        self.fpsLabel.textColor = [UIColor systemRedColor];
+        return;
+    }
+    self.frameCount++;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - self.lastFpsTime >= 0.5) {
+        double fps = self.frameCount / (now - self.lastFpsTime);
+        self.fpsLabel.text = [NSString stringWithFormat:@"Vulkan 1.3 (KosmicKrisp) %.1f FPS", fps];
+        self.frameCount = 0;
+        self.lastFpsTime = now;
+    }
 }
 
 - (void)setupLogRedirect {
@@ -80,8 +161,7 @@ extern int vk_smoke_main(int argc, char **argv);
             if (!chunk) chunk = [[NSString alloc] initWithBytes:buf length:n encoding:NSISOLatin1StringEncoding];
             dispatch_async(dispatch_get_main_queue(), ^{
                 weakSelf.logView.text = [weakSelf.logView.text stringByAppendingString:chunk];
-                NSRange bottom = NSMakeRange(weakSelf.logView.text.length, 0);
-                [weakSelf.logView scrollRangeToVisible:bottom];
+                [weakSelf.logView scrollRangeToVisible:NSMakeRange(weakSelf.logView.text.length, 0)];
             });
         }
     });
@@ -90,33 +170,6 @@ extern int vk_smoke_main(int argc, char **argv);
 
 - (void)copyLog {
     [UIPasteboard generalPasteboard].string = self.logView.text ?: @"";
-}
-
-- (void)runTest {
-    self.logView.text = @"";
-    NSString *dylibPath = [[[NSBundle mainBundle] privateFrameworksPath]
-                           stringByAppendingPathComponent:@"libvulkan_kosmickrisp.dylib"];
-
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        printf("=== Direct Metal Probe ===\n");
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        printf("MTLDevice      : %s\n", dev ? dev.name.UTF8String : "(null)");
-        if (dev) {
-            printf("Metal3         : %d\n", [dev supportsFamily:MTLGPUFamilyMetal3]);
-            printf("Apple5 (A12)   : %d\n", [dev supportsFamily:MTLGPUFamilyApple5]);
-            printf("Apple6 (A13)   : %d\n", [dev supportsFamily:MTLGPUFamilyApple6]);
-            printf("Apple7 (A14/M1): %d\n", [dev supportsFamily:MTLGPUFamilyApple7]);
-            printf("ArgBuf Tier    : %ld\n", (long)dev.argumentBuffersSupport);
-            if (@available(iOS 17.0, *)) {
-                printf("Architecture   : %s\n", dev.architecture.name.UTF8String);
-            }
-        }
-        printf("\n");
-
-        char *argv_arr[2] = { "vk_smoke_test", (char *)dylibPath.UTF8String };
-        int rc = vk_smoke_main(2, argv_arr);
-        printf("\n=== Exit code: %d ===\n", rc);
-    });
 }
 
 @end
