@@ -12,6 +12,8 @@ c_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16
 cpp_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0']
 objc_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0', '-fobjc-arc']
 objcpp_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0', '-fobjc-arc']
+objc_link_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0', '-framework', 'Metal', '-framework', 'Foundation', '-framework', 'QuartzCore', '-framework', 'UIKit', '-framework', 'IOSurface']
+objcpp_link_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0', '-framework', 'Metal', '-framework', 'Foundation', '-framework', 'QuartzCore', '-framework', 'UIKit', '-framework', 'IOSurface']
 c_link_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0', '-framework', 'Metal', '-framework', 'Foundation', '-framework', 'QuartzCore', '-framework', 'UIKit', '-framework', 'IOSurface']
 cpp_link_args = ['-arch', 'arm64', '-isysroot', '@IOS_SDK@', '-miphoneos-version-min=16.0', '-framework', 'Metal', '-framework', 'Foundation', '-framework', 'QuartzCore', '-framework', 'UIKit', '-framework', 'IOSurface']
 
