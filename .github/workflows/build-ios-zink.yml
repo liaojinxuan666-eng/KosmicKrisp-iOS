@@ -1,44 +1,46 @@
-name: Build KosmicKrisp + Zink (Vulkan + OpenGL) for iOS (arm64)
+name: Build KosmicKrisp + Zink SDK (Vulkan + OpenGL + EGL) for iOS (arm64)
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'scripts/ios_adapt.py'
       - 'cross/ios-arm64.cross.in'
       - '.github/workflows/build-ios-zink.yml'
-  workflow_dispatch:
 
 jobs:
   build-ios-zink:
     runs-on: macos-15
     steps:
-      - name: Checkout repo
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          brew install meson ninja ccache bison llvm libclc spirv-llvm-translator spirv-tools
+          pip3 install --break-system-packages mako pyyaml packaging
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          create-symlink: true
-          key: kosmickrisp-zink-ios-arm64
+          key: kosmickrisp-zink-ios-26.1.8
+          max-size: 1G
 
-      - name: Install host build dependencies
+      - name: Download Mesa 26.1.8
         run: |
-          brew install meson ninja cmake pkg-config llvm spirv-tools spirv-llvm-translator libclc bison flex
-          python3 -m pip install --break-system-packages mako packaging pyyaml
-          echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
-          echo "$(brew --prefix bison)/bin" >> $GITHUB_PATH
+          curl -fSL https://archive.mesa3d.org/mesa-26.1.8.tar.xz -o mesa-26.1.8.tar.xz
+          mkdir -p mesa
+          tar -xf mesa-26.1.8.tar.xz --strip-components=1 -C mesa
 
-      - name: Download Mesa 26.1.8 (Metal 3.2 baseline)
+      - name: Apply iOS adaptations
+        run: python3 scripts/ios_adapt.py mesa
+
+      - name: Generate iOS cross file
         run: |
-          curl -fL --retry 3 https://archive.mesa3d.org/mesa-26.1.8.tar.xz -o mesa.tar.xz
-          tar -xf mesa.tar.xz
-          mv mesa-26.1.8 mesa
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          sed "s|@IOS_SDK@|$IOS_SDK|g" cross/ios-arm64.cross.in > ios-arm64.cross
 
-      - name: Adapt Mesa source for iOS (KosmicKrisp + Zink)
-        run: |
-          python3 scripts/ios_adapt.py mesa
-
-      - name: Stage 1 - Build host compiler tools (mesa_clc / vtn_bindgen2 / kk_clc)
+      - name: Stage 1 - Build host compiler tools (mesa_clc, vtn_bindgen2, kk_clc)
         run: |
           export LLVM_CONFIG="$(brew --prefix llvm)/bin/llvm-config"
           export PATH="$(brew --prefix bison)/bin:$(brew --prefix llvm)/bin:$PATH"
@@ -46,6 +48,8 @@ jobs:
 
           meson setup build-host mesa \
             --buildtype=release \
+            -Dc_link_args=-Wl,-no_warn_duplicate_libraries \
+            -Dcpp_link_args=-Wl,-no_warn_duplicate_libraries \
             -Dplatforms=macos \
             -Dvulkan-drivers=kosmickrisp \
             -Dgallium-drivers= \
@@ -60,12 +64,7 @@ jobs:
           fi
           meson compile -C build-host $TARGETS
 
-      - name: Generate iOS cross file
-        run: |
-          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          sed "s|@IOS_SDK@|$IOS_SDK|g" cross/ios-arm64.cross.in > ios-arm64.cross
-
-      - name: Stage 2 - Cross-compile KosmicKrisp + Zink (Vulkan + OpenGL + EGL) for iOS arm64
+      - name: Stage 2 - Cross-compile KosmicKrisp + Zink for iOS arm64
         run: |
           export PATH="$(brew --prefix bison)/bin:$PWD/build-host/src/compiler/clc:$PWD/build-host/src/compiler/spirv:$PWD/build-host/src/kosmickrisp/clc:$PATH"
 
@@ -91,26 +90,124 @@ jobs:
             -Dspirv-tools=disabled \
             -Dzstd=disabled
 
-          meson compile -C build-ios --ninja-args=-k0
+          set -o pipefail
+          meson compile -C build-ios --ninja-args=-k0 2>&1 | tee stage2.log
           meson install -C build-ios
 
-      - name: Fix install_name & ad-hoc sign all dylibs
-        run: |
-          find out-ios-zink -name "*.dylib" -type f | while read -r f; do
-            base=$(basename "$f")
-            echo "Fixing $f -> @rpath/$base"
-            install_name_tool -id "@rpath/$base" "$f" || true
-            # 将内部互相引用的绝对路径改为 @rpath
-            otool -L "$f" | awk '/out-ios-zink/{print $1}' | while read -r dep; do
-              dep_base=$(basename "$dep")
-              install_name_tool -change "$dep" "@rpath/$dep_base" "$f" || true
-            done
-            codesign --force --sign - "$f"
-          done
-          ls -lh out-ios-zink/lib/
+          echo "=== Warning Summary ==="
+          grep -E "warning:" stage2.log || echo "0 warnings!"
 
-      - name: Upload KosmicKrisp + Zink iOS artifact
+      - name: Stage 3 - Strip, fix @rpath, and package iOS SDK (XCFrameworks + flat dylibs)
+        run: |
+          set -e
+          SDK_DIR="$PWD/KosmicKrisp-Zink-iOS-SDK"
+          DYLIB_DIR="$SDK_DIR/dylibs"
+          FW_TMP="$PWD/frameworks-tmp"
+          XCFW_DIR="$SDK_DIR/xcframeworks"
+          mkdir -p "$DYLIB_DIR/dri" "$FW_TMP" "$XCFW_DIR"
+
+          cp -R out-ios-zink/include "$SDK_DIR/include"
+          cp -R out-ios-zink/share "$SDK_DIR/share"
+
+          echo "=== Original Sizes ==="
+          ls -lh out-ios-zink/lib/*.dylib
+
+          # 1) 复制并 strip -x 到扁平 dylibs/
+          for f in libvulkan_kosmickrisp.dylib libgallium-26.1.8.dylib libEGL.1.dylib libGLESv2.2.dylib; do
+            cp "out-ios-zink/lib/$f" "$DYLIB_DIR/$f"
+            xcrun -sdk iphoneos strip -x "$DYLIB_DIR/$f"
+            install_name_tool -id "@rpath/$f" "$DYLIB_DIR/$f"
+          done
+
+          # 修正扁平 dylib 内部对 libgallium / libvulkan 的引用为 @rpath
+          for f in libEGL.1.dylib libGLESv2.2.dylib; do
+            OLD_GALLIUM=$(otool -L "$DYLIB_DIR/$f" | awk '/libgallium-26\.1\.8\.dylib/{print $1}' | head -n1)
+            if [ -n "$OLD_GALLIUM" ]; then
+              install_name_tool -change "$OLD_GALLIUM" "@rpath/libgallium-26.1.8.dylib" "$DYLIB_DIR/$f"
+            fi
+          done
+
+          # 软链：EGL/GLESv2 通用名 + DRI Zink 入口
+          ln -sf libEGL.1.dylib "$DYLIB_DIR/libEGL.dylib"
+          ln -sf libGLESv2.2.dylib "$DYLIB_DIR/libGLESv2.dylib"
+          ln -sf ../libgallium-26.1.8.dylib "$DYLIB_DIR/dri/zink_dri.so"
+
+          # Ad-hoc 签名扁平 dylib
+          for f in libvulkan_kosmickrisp.dylib libgallium-26.1.8.dylib libEGL.1.dylib libGLESv2.2.dylib; do
+            codesign --force --sign - "$DYLIB_DIR/$f"
+          done
+
+          echo "=== Stripped Sizes (dylibs/) ==="
+          ls -lh "$DYLIB_DIR"/*.dylib
+
+          # 2) 构建 4 个标准 iOS .xcframework
+          make_xcfw() {
+            local NAME="$1"
+            local SRC_DYLIB="$2"
+            local BUNDLE_ID="$3"
+            local HDR_DIR="$4"
+            local FW="$FW_TMP/${NAME}.framework"
+
+            mkdir -p "$FW"
+            cp "$SRC_DYLIB" "$FW/$NAME"
+            install_name_tool -id "@rpath/${NAME}.framework/${NAME}" "$FW/$NAME"
+
+            # 如果依赖 libgallium，改写为指向 MesaGalliumZink.framework
+            local OLD_GAL
+            OLD_GAL=$(otool -L "$FW/$NAME" | awk '/libgallium-26\.1\.8\.dylib/{print $1}' | head -n1)
+            if [ -n "$OLD_GAL" ]; then
+              install_name_tool -change "$OLD_GAL" "@rpath/MesaGalliumZink.framework/MesaGalliumZink" "$FW/$NAME"
+            fi
+
+            if [ -n "$HDR_DIR" ] && [ -d "$HDR_DIR" ]; then
+              mkdir -p "$FW/Headers"
+              cp -R "$HDR_DIR"/* "$FW/Headers/"
+            fi
+
+            cat > "$FW/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleExecutable</key><string>${NAME}</string>
+            <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>${NAME}</string>
+            <key>CFBundlePackageType</key><string>FMWK</string>
+            <key>CFBundleShortVersionString</key><string>26.1.8</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+            <key>MinimumOSVersion</key><string>16.0</string>
+          </dict>
+          </plist>
+          EOF
+
+            codesign --force --sign - "$FW"
+            xcodebuild -create-xcframework \
+              -framework "$FW" \
+              -output "$XCFW_DIR/${NAME}.xcframework"
+          }
+
+          make_xcfw "KosmicKrisp"     "$DYLIB_DIR/libvulkan_kosmickrisp.dylib" "org.mesa3d.KosmicKrisp"     ""
+          make_xcfw "MesaGalliumZink" "$DYLIB_DIR/libgallium-26.1.8.dylib"     "org.mesa3d.MesaGalliumZink" ""
+          make_xcfw "MesaEGL"         "$DYLIB_DIR/libEGL.1.dylib"              "org.mesa3d.MesaEGL"         "$SDK_DIR/include/EGL"
+          make_xcfw "MesaGLESv2"      "$DYLIB_DIR/libGLESv2.2.dylib"           "org.mesa3d.MesaGLESv2"      "$SDK_DIR/include/GLES3"
+
+          echo "=== Verify otool -L (dylibs/) ==="
+          for f in libvulkan_kosmickrisp.dylib libgallium-26.1.8.dylib libEGL.1.dylib libGLESv2.2.dylib; do
+            echo "--- $f ---"
+            otool -L "$DYLIB_DIR/$f"
+          done
+
+          echo "=== Verify otool -L (XCFrameworks) ==="
+          for n in KosmicKrisp MesaGalliumZink MesaEGL MesaGLESv2; do
+            echo "--- $n.xcframework ---"
+            otool -L "$XCFW_DIR/${n}.xcframework/ios-arm64/${n}.framework/$n"
+          done
+
+      - name: Upload iOS SDK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kosmickrisp-zink-ios-arm64
-          path: out-ios-zink/
+          name: KosmicKrisp-Zink-iOS-SDK-26.1.8
+          path: KosmicKrisp-Zink-iOS-SDK
