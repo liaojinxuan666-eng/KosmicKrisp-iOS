@@ -268,13 +268,11 @@ zink_screen = mesa_dir / "src/gallium/drivers/zink/zink_screen.c"
 if zink_screen.exists():
     zt = zink_screen.read_text(encoding="utf-8")
     if "libvulkan_kosmickrisp.dylib" not in zt:
-        # 将 Darwin 下的 libvulkan.1.dylib 替换为 @rpath/libvulkan_kosmickrisp.dylib
         zt_new, c1 = re.subn(
             r'libvulkan\.1\.dylib',
             '@rpath/libvulkan_kosmickrisp.dylib',
             zt,
         )
-        # 若找不到 vkGetInstanceProcAddr 则自动回退到 vk_icdGetInstanceProcAddr
         zt_new, c2 = re.subn(
             r'util_dl_get_proc_address\(([^,]+),\s*"vkGetInstanceProcAddr"\)',
             r'(util_dl_get_proc_address(\1, "vkGetInstanceProcAddr") ? util_dl_get_proc_address(\1, "vkGetInstanceProcAddr") : util_dl_get_proc_address(\1, "vk_icdGetInstanceProcAddr"))',
@@ -283,3 +281,14 @@ if zink_screen.exists():
         if c1 > 0 or c2 > 0:
             zink_screen.write_text(zt_new, encoding="utf-8")
             print(f"[ok] zink direct KosmicKrisp binding (lib={c1}, proc={c2}): zink_screen.c")
+
+# 8. meson.build: 允许 Darwin/iOS 在无 GLX 时开启 Gallium + EGL (Zink)
+patch_regex(
+    "meson.build",
+    r"^([ \t]*)(with_egl\s*=\s*get_option\('egl'\))",
+    r"\1if host_machine.system() == 'darwin' and with_gallium and get_option('egl').enabled()\n"
+    r"\1  with_dri = true\n"
+    r"\1endif\n"
+    r"\1\2",
+    "meson enable with_dri for darwin+gallium+egl",
+)
