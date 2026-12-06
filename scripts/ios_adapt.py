@@ -101,3 +101,18 @@ patch_regex(
     r"\1}",
     "mtl_library mathMode availability",
 )
+
+# 5. 临时诊断：打印 kk_physical_device.c 中的设备过滤/初始化代码
+phys_c = mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.c"
+lines = phys_c.read_text(encoding="utf-8").splitlines()
+print("=== kk_physical_device.c device filter lines ===")
+printed = set()
+for i, line in enumerate(lines, 1):
+    if any(k in line for k in ("try_create", "enumerate", "mtl_device", "arch", "apple", "INCOMPATIBLE", "family", "tier", "Tier")):
+        start = max(0, i - 2)
+        end = min(len(lines), i + 12)
+        print(f"--- L{start+1}-L{end} ---")
+        for j in range(start, end):
+            if j not in printed:
+                print(f"{j+1}: {lines[j]}")
+                printed.add(j)
