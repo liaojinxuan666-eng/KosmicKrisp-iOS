@@ -1,0 +1,46 @@
+name: Build iOS Vulkan Smoke Test (arm64)
+
+on:
+  push:
+    paths:
+      - 'tests/**'
+      - '.github/workflows/build-smoke-test.yml'
+  workflow_dispatch:
+
+jobs:
+  build-smoke-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan headers & glslang
+        run: |
+          brew install vulkan-headers glslang
+
+      - name: Compile test compute shader to SPIR-V header
+        run: |
+          glslangValidator -V tests/add.comp -o add_comp.spv
+          xxd -i add_comp.spv > tests/add_comp_spv.h
+
+      - name: Cross-compile vk_smoke_test for iOS arm64
+        run: |
+          mkdir -p out-test
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          VK_INC="$(brew --prefix vulkan-headers)/include"
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$IOS_SDK" \
+            -miphoneos-version-min=16.0 \
+            -O2 -Wall \
+            -I"$VK_INC" -Itests \
+            tests/vk_smoke_test.c \
+            -o out-test/vk_smoke_test
+          codesign --force --sign - out-test/vk_smoke_test
+          file out-test/vk_smoke_test
+
+      - name: Upload smoke test binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: vk-smoke-test-ios-arm64
+          path: out-test/
