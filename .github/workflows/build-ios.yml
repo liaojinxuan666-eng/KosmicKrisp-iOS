@@ -24,10 +24,17 @@ jobs:
           python3 -m pip install --break-system-packages mako packaging pyyaml
           echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
 
-      - name: Checkout Mesa 26.1 (Metal 3.2 baseline)
+      - name: Download Mesa 26.1.8 (Metal 3.2 baseline)
         run: |
-          git clone --depth 1 --branch 26.1 https://github.com/mirror/mesa.git mesa
-          cd mesa && git log -1 --oneline
+          curl -fL --retry 3 https://archive.mesa3d.org/mesa-26.1.8.tar.xz -o mesa.tar.xz
+          tar -xf mesa.tar.xz
+          mv mesa-26.1.8 mesa
+
+      - name: Overlay custom iOS source files
+        run: |
+          if [ -d override ]; then
+            cp -Rv override/. mesa/
+          fi
 
       - name: Stage 1 - Build host compiler tools (mesa_clc / vtn_bindgen2 / kk_clc)
         run: |
