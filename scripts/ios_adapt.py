@@ -44,7 +44,6 @@ if "find_program('kk_clc'" not in kk_text:
     print(f"[ok] kk_clc host override: src/kosmickrisp/clc/meson.build (var={var_name})")
 
 # 3. src/kosmickrisp/bridge/mtl_device.m & mtl_device.h
-# 3a. 放行 A11 (Apple4) / A12 (Apple5) / A13+ (Metal3)
 patch_regex(
     "src/kosmickrisp/bridge/mtl_device.m",
     r"([ \t]*NSArray<id<MTLDevice>>\s*\*devs\s*=\s*\[MTLCopyAllDevices\(\)\s*autorelease\];[\s\S]*?break;\s*\}\s*\}\s*\})",
@@ -63,7 +62,6 @@ patch_regex(
     "mtl_device iOS + A11/A12+ enum",
 )
 
-# 3b. device.architecture (iOS 17+) 保护
 patch_regex(
     "src/kosmickrisp/bridge/mtl_device.m",
     r"^([ \t]*)(\[device\.architecture\.name\s+getCString:[^\n]+)$",
@@ -75,7 +73,6 @@ patch_regex(
     "mtl_device architecture availability",
 )
 
-# 3c. peerGroupID / peerIndex (macOS 专属)
 patch_regex(
     "src/kosmickrisp/bridge/mtl_device.m",
     r"^([ \t]*)(return\s+device\.peerGroupID;)",
@@ -89,7 +86,6 @@ patch_regex(
     "mtl_device peerIndex",
 )
 
-# 3d. 导出运行时 Tier 2 Argument Buffers 检测接口
 mtl_dev_h = mesa_dir / "src/kosmickrisp/bridge/mtl_device.h"
 mtl_dev_m = mesa_dir / "src/kosmickrisp/bridge/mtl_device.m"
 if "mtl_device_supports_tier2_argbufs" not in mtl_dev_h.read_text(encoding="utf-8"):
@@ -117,7 +113,7 @@ if "mtl_device_supports_tier2_argbufs" not in mtl_dev_h.read_text(encoding="utf-
     mtl_dev_m.write_text(m_text, encoding="utf-8")
     print("[ok] added mtl_device_supports_tier2_argbufs()")
 
-# 4. src/kosmickrisp/bridge/mtl_library.m: mathMode / mathFloatingPointFunctions (iOS 18+) 保护
+# 4. src/kosmickrisp/bridge/mtl_library.m
 patch_regex(
     "src/kosmickrisp/bridge/mtl_library.m",
     r"^([ \t]*)(comp_opts\.mathMode\s*=\s*MTLMathModeSafe;\n[ \t]*comp_opts\.mathFloatingPointFunctions\s*=\s*MTLMathFloatingPointFunctionsPrecise;)",
@@ -130,7 +126,7 @@ patch_regex(
     "mtl_library mathMode availability",
 )
 
-# 5. src/kosmickrisp/bridge/mtl_residency_set.m: iOS 16-17 安全降级（iOS 18+ 走原生高速路径）
+# 5. src/kosmickrisp/bridge/mtl_residency_set.m (iOS 16-18+)
 res_m = mesa_dir / "src/kosmickrisp/bridge/mtl_residency_set.m"
 res_m.write_text(
     """/*
@@ -162,7 +158,6 @@ mtl_new_residency_set(mtl_device *device)
          return set;
       }
    }
-   /* iOS 16-17 fallback: 返回可被 mtl_release 安全释放的占位对象 */
    return (mtl_residency_set *)[[NSObject alloc] init];
 }
 
@@ -267,3 +262,24 @@ if "mtl_device_supports_tier2_argbufs" not in pc_text:
     pc_text = pc_text[:pm.end()] + gating_code + pc_text[pm.end():]
     phys_c.write_text(pc_text, encoding="utf-8")
     print(f"[ok] added Tier 1 capability gating in kk_physical_device.c ({pdev_var}->{mtl_field})")
+
+# 7. Zink on iOS: 直接 dlopen KosmicKrisp（省去独立 Vulkan Loader）
+zink_screen = mesa_dir / "src/gallium/drivers/zink/zink_screen.c"
+if zink_screen.exists():
+    zt = zink_screen.read_text(encoding="utf-8")
+    if "libvulkan_kosmickrisp.dylib" not in zt:
+        # 将 Darwin 下的 libvulkan.1.dylib 替换为 @rpath/libvulkan_kosmickrisp.dylib
+        zt_new, c1 = re.subn(
+            r'libvulkan\.1\.dylib',
+            '@rpath/libvulkan_kosmickrisp.dylib',
+            zt,
+        )
+        # 若找不到 vkGetInstanceProcAddr 则自动回退到 vk_icdGetInstanceProcAddr
+        zt_new, c2 = re.subn(
+            r'util_dl_get_proc_address\(([^,]+),\s*"vkGetInstanceProcAddr"\)',
+            r'(util_dl_get_proc_address(\1, "vkGetInstanceProcAddr") ? util_dl_get_proc_address(\1, "vkGetInstanceProcAddr") : util_dl_get_proc_address(\1, "vk_icdGetInstanceProcAddr"))',
+            zt_new,
+        )
+        if c1 > 0 or c2 > 0:
+            zink_screen.write_text(zt_new, encoding="utf-8")
+            print(f"[ok] zink direct KosmicKrisp binding (lib={c1}, proc={c2}): zink_screen.c")
