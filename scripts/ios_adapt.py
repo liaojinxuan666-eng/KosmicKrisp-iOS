@@ -94,12 +94,15 @@ mtl_dev_h = mesa_dir / "src/kosmickrisp/bridge/mtl_device.h"
 mtl_dev_m = mesa_dir / "src/kosmickrisp/bridge/mtl_device.m"
 if "mtl_device_supports_tier2_argbufs" not in mtl_dev_h.read_text(encoding="utf-8"):
     h_text = mtl_dev_h.read_text(encoding="utf-8")
-    h_text = re.sub(
-        r"(#endif\s*)$",
-        "\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n\\1",
-        h_text,
-        count=1,
-    )
+    if any(line.strip().startswith("#endif") for line in h_text.splitlines()[-3:]):
+        h_text = re.sub(
+            r"(#endif\s*)$",
+            "\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n\\1",
+            h_text,
+            count=1,
+        )
+    else:
+        h_text += "\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n"
     mtl_dev_h.write_text(h_text, encoding="utf-8")
 
     m_text = mtl_dev_m.read_text(encoding="utf-8")
@@ -249,7 +252,8 @@ if "mtl_device_supports_tier2_argbufs" not in pc_text:
         raise RuntimeError("vk_physical_device_init pattern not found in kk_physical_device.c")
     indent, res_var, pdev_var = pm.group(1), pm.group(2), pm.group(3)
     gating_code = (
-        f"\n{indent}if ({res_var} == VK_SUCCESS && !mtl_device_supports_tier2_argbufs({pdev_var}->{mtl_field})) {{\n"
+        f"\n{indent}extern bool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n"
+        f"{indent}if ({res_var} == VK_SUCCESS && !mtl_device_supports_tier2_argbufs({pdev_var}->{mtl_field})) {{\n"
         f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddress = false;\n"
         f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddressCaptureReplay = false;\n"
         f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddressMultiDevice = false;\n"
