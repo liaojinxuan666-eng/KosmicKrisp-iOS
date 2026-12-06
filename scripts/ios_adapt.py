@@ -43,7 +43,8 @@ if "find_program('kk_clc'" not in kk_text:
     kk_clc_meson.write_text(adapted, encoding="utf-8")
     print(f"[ok] kk_clc host override: src/kosmickrisp/clc/meson.build (var={var_name})")
 
-# 3. src/kosmickrisp/bridge/mtl_device.m: 放行 A11 (Apple4) / A12 (Apple5) / A13+ (Metal3)
+# 3. src/kosmickrisp/bridge/mtl_device.m & mtl_device.h
+# 3a. 放行 A11 (Apple4) / A12 (Apple5) / A13+ (Metal3)
 patch_regex(
     "src/kosmickrisp/bridge/mtl_device.m",
     r"([ \t]*NSArray<id<MTLDevice>>\s*\*devs\s*=\s*\[MTLCopyAllDevices\(\)\s*autorelease\];[\s\S]*?break;\s*\}\s*\}\s*\})",
@@ -62,6 +63,7 @@ patch_regex(
     "mtl_device iOS + A11/A12+ enum",
 )
 
+# 3b. device.architecture (iOS 17+) 保护
 patch_regex(
     "src/kosmickrisp/bridge/mtl_device.m",
     r"^([ \t]*)(\[device\.architecture\.name\s+getCString:[^\n]+)$",
@@ -73,6 +75,7 @@ patch_regex(
     "mtl_device architecture availability",
 )
 
+# 3c. peerGroupID / peerIndex (macOS 专属)
 patch_regex(
     "src/kosmickrisp/bridge/mtl_device.m",
     r"^([ \t]*)(return\s+device\.peerGroupID;)",
@@ -86,7 +89,32 @@ patch_regex(
     "mtl_device peerIndex",
 )
 
-# 4. src/kosmickrisp/bridge/mtl_library.m: mathMode / mathFloatingPointFunctions (iOS 18+) 兼容保护
+# 3d. 导出运行时 Tier 2 Argument Buffers 检测接口
+mtl_dev_h = mesa_dir / "src/kosmickrisp/bridge/mtl_device.h"
+mtl_dev_m = mesa_dir / "src/kosmickrisp/bridge/mtl_device.m"
+if "mtl_device_supports_tier2_argbufs" not in mtl_dev_h.read_text(encoding="utf-8"):
+    h_text = mtl_dev_h.read_text(encoding="utf-8")
+    h_text = re.sub(
+        r"(#endif\s*)$",
+        "\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n\\1",
+        h_text,
+        count=1,
+    )
+    mtl_dev_h.write_text(h_text, encoding="utf-8")
+
+    m_text = mtl_dev_m.read_text(encoding="utf-8")
+    m_text += (
+        "\nbool\n"
+        "mtl_device_supports_tier2_argbufs(mtl_device *dev_handle)\n"
+        "{\n"
+        "   id<MTLDevice> device = (id<MTLDevice>)dev_handle;\n"
+        "   return device && device.argumentBuffersSupport >= MTLArgumentBuffersTier2;\n"
+        "}\n"
+    )
+    mtl_dev_m.write_text(m_text, encoding="utf-8")
+    print("[ok] added mtl_device_supports_tier2_argbufs()")
+
+# 4. src/kosmickrisp/bridge/mtl_library.m: mathMode / mathFloatingPointFunctions (iOS 18+) 保护
 patch_regex(
     "src/kosmickrisp/bridge/mtl_library.m",
     r"^([ \t]*)(comp_opts\.mathMode\s*=\s*MTLMathModeSafe;\n[ \t]*comp_opts\.mathFloatingPointFunctions\s*=\s*MTLMathFloatingPointFunctionsPrecise;)",
@@ -99,18 +127,139 @@ patch_regex(
     "mtl_library mathMode availability",
 )
 
-# 5. 打印 ResidencySet 与 kk_physical_device 关键片段用于下一步精确适配
-print("\n=== mtl_residency_set.m ===")
-print((mesa_dir / "src/kosmickrisp/bridge/mtl_residency_set.m").read_text(encoding="utf-8"))
+# 5. src/kosmickrisp/bridge/mtl_residency_set.m: iOS 16-17 安全降级（iOS 18+ 走原生高速路径）
+res_m = mesa_dir / "src/kosmickrisp/bridge/mtl_residency_set.m"
+res_m.write_text(
+    """/*
+ * Copyright 2025 LunarG, Inc.
+ * Copyright 2025 Google LLC
+ * SPDX-License-Identifier: MIT
+ */
 
-print("\n=== ResidencySet refs in bridge/ ===")
-for p in sorted((mesa_dir / "src/kosmickrisp/bridge").glob("*.m")):
-    for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-        if "ResidencySet" in line or "residency" in line.lower():
-            print(f"{p.name}:{i}: {line}")
+#include "mtl_residency_set.h"
 
-print("\n=== kk_physical_device.c feature/ext lines ===")
-phys_lines = (mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.c").read_text(encoding="utf-8").splitlines()
-for i, line in enumerate(phys_lines, 1):
-    if any(k in line for k in ("bufferDeviceAddress", "descriptorIndexing", "KK_API_VERSION", "apiVersion", "get_device_extensions", "get_device_features")):
-        print(f"L{i}: {line}")
+#include <Foundation/Foundation.h>
+#include <Metal/MTLDevice.h>
+#include <Metal/MTLResidencySet.h>
+
+mtl_residency_set *
+mtl_new_residency_set(mtl_device *device)
+{
+   if (@available(iOS 18.0, macOS 15.0, *)) {
+      @autoreleasepool {
+         id<MTLDevice> dev = (id<MTLDevice>)device;
+         MTLResidencySetDescriptor *setDescriptor = [[[MTLResidencySetDescriptor alloc] init] autorelease];
+         setDescriptor.initialCapacity = 100;
+         NSError *error = nil;
+         id<MTLResidencySet> set = [dev newResidencySetWithDescriptor:setDescriptor
+                                                                error:&error];
+         if (error != nil) {
+            fprintf(stderr, "Failed to create MTLResidencySet: %s\\n", [error.localizedDescription UTF8String]);
+         }
+         return set;
+      }
+   }
+   /* iOS 16-17 fallback: 返回可被 mtl_release 安全释放的占位对象 */
+   return (mtl_residency_set *)[[NSObject alloc] init];
+}
+
+void
+mtl_residency_set_add_allocation(mtl_residency_set *residency_set,
+                                 mtl_allocation *allocation)
+{
+   if (@available(iOS 18.0, macOS 15.0, *)) {
+      if (!residency_set) return;
+      @autoreleasepool {
+         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
+         id<MTLAllocation> alloc = (id<MTLAllocation>)allocation;
+         [set addAllocation:alloc];
+      }
+   }
+}
+
+void
+mtl_residency_set_remove_allocation(mtl_residency_set *residency_set,
+                                    mtl_allocation *allocation)
+{
+   if (@available(iOS 18.0, macOS 15.0, *)) {
+      if (!residency_set) return;
+      @autoreleasepool {
+         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
+         id<MTLAllocation> alloc = (id<MTLAllocation>)allocation;
+         [set removeAllocation:alloc];
+      }
+   }
+}
+
+void
+mtl_residency_set_commit(mtl_residency_set *residency_set)
+{
+   if (@available(iOS 18.0, macOS 15.0, *)) {
+      if (!residency_set) return;
+      @autoreleasepool {
+         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
+         [set commit];
+      }
+   }
+}
+
+void
+mtl_residency_set_request_residency(mtl_residency_set *residency_set)
+{
+   if (@available(iOS 18.0, macOS 15.0, *)) {
+      if (!residency_set) return;
+      @autoreleasepool {
+         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
+         [set requestResidency];
+      }
+   }
+}
+
+void
+mtl_residency_set_end_residency(mtl_residency_set *residency_set)
+{
+   if (@available(iOS 18.0, macOS 15.0, *)) {
+      if (!residency_set) return;
+      @autoreleasepool {
+         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
+         [set endResidency];
+      }
+   }
+}
+""",
+    encoding="utf-8",
+)
+print("[ok] adapted: src/kosmickrisp/bridge/mtl_residency_set.m (iOS 16-18+)")
+
+# 6. A11/A12 Tier 1 能力诚实上报
+phys_h = mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.h"
+phys_c = mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.c"
+hm = re.search(r"\bmtl_device\s*\*(\w+)\s*;", phys_h.read_text(encoding="utf-8"))
+if not hm:
+    raise RuntimeError("mtl_device* field not found in kk_physical_device.h")
+mtl_field = hm.group(1)
+
+pc_text = phys_c.read_text(encoding="utf-8")
+if "mtl_device_supports_tier2_argbufs" not in pc_text:
+    pm = re.search(
+        r"([ \t]*)(?:VkResult\s+)?(\w+)\s*=\s*vk_physical_device_init\(\s*&(\w+)->vk\b[\s\S]*?\);",
+        pc_text,
+    )
+    if not pm:
+        raise RuntimeError("vk_physical_device_init pattern not found in kk_physical_device.c")
+    indent, res_var, pdev_var = pm.group(1), pm.group(2), pm.group(3)
+    gating_code = (
+        f"\n{indent}if ({res_var} == VK_SUCCESS && !mtl_device_supports_tier2_argbufs({pdev_var}->{mtl_field})) {{\n"
+        f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddress = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddressCaptureReplay = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddressMultiDevice = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_features.runtimeDescriptorArray = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_features.descriptorBindingPartiallyBound = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_features.descriptorBindingVariableDescriptorCount = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_extensions.KHR_buffer_device_address = false;\n"
+        f"{indent}   {pdev_var}->vk.supported_extensions.EXT_buffer_device_address = false;\n"
+        f"{indent}}}\n"
+    )
+    pc_text = pc_text[:pm.end()] + gating_code + pc_text[pm.end():]
+    phys_c.write_text(pc_text, encoding="utf-8")
+    print(f"[ok] added Tier 1 capability gating in kk_physical_device.c ({pdev_var}->{mtl_field})")
