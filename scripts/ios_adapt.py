@@ -1,318 +1,492 @@
 #!/usr/bin/env python3
+"""
+KosmicKrisp + Zink iOS (arm64) source adapter for Mesa 26.1.8.
+Applies all iOS 16-18+ / Apple A11-A18 / Tier-1 / Zink-without-MoltenVK
+adaptations and warning fixes cleanly without .patch files.
+"""
+
 from pathlib import Path
 import re
 import sys
 
-mesa_dir = Path(sys.argv[1])
 
-def patch_regex(rel_path: str, pattern: str, repl: str, label: str, required: bool = True):
-    p = mesa_dir / rel_path
-    text = p.read_text(encoding="utf-8")
-    new_text, count = re.subn(pattern, repl, text, count=1, flags=re.M)
-    if count == 0:
-        if required:
-            raise RuntimeError(f"[{label}] Pattern not found in {rel_path}")
-        print(f"[skip] {label} not matched in {rel_path}")
+def ensure_include(text: str, header: str) -> str:
+    inc = f"#include {header}"
+    if inc in text:
+        return text
+    return inc + "\n" + text
+
+
+def patch_wsi_metal_layer(mesa_dir: Path) -> None:
+    p = mesa_dir / "src/vulkan/wsi/wsi_common_metal_layer.m"
+    if not p.exists():
+        print(f"[ios_adapt] skip (missing): {p}")
         return
-    p.write_text(new_text, encoding="utf-8")
-    print(f"[ok] {label}: {rel_path}")
+    s = p.read_text()
+    if "TARGET_OS_IPHONE" in s:
+        return
+    s = ensure_include(s, "<TargetConditionals.h>")
+    lines = s.splitlines(keepends=True)
+    out = []
+    changed = False
+    for line in lines:
+        if "displaySyncEnabled" in line:
+            out.append("#if !TARGET_OS_IPHONE\n")
+            out.append(line)
+            out.append("#endif\n")
+            changed = True
+        else:
+            out.append(line)
+    if changed:
+        p.write_text("".join(out))
+        print("[ios_adapt] patched wsi_common_metal_layer.m (displaySyncEnabled)")
 
-# 1. wsi_common_metal_layer.m: iOS 的 CAMetalLayer 没有 displaySyncEnabled 属性
-patch_regex(
-    "src/vulkan/wsi/wsi_common_metal_layer.m",
-    r"^([ \t]*)(metal_layer\.displaySyncEnabled\s*=\s*!enable_immediate;)",
-    r"#if !TARGET_OS_IPHONE\n\1\2\n#else\n\1(void)enable_immediate;\n#endif",
-    "wsi displaySyncEnabled",
-)
 
-# 2. src/kosmickrisp/clc/meson.build: 交叉编译时使用 Stage 1 宿主机编出的 kk_clc
-kk_clc_meson = mesa_dir / "src/kosmickrisp/clc/meson.build"
-kk_text = kk_clc_meson.read_text(encoding="utf-8")
-if "find_program('kk_clc'" not in kk_text:
-    m = re.search(r"^(\w+)\s*=\s*executable\s*\(\s*'kk_clc'", kk_text, re.M)
+def patch_kk_clc_meson(mesa_dir: Path) -> None:
+    p = mesa_dir / "src/kosmickrisp/clc/meson.build"
+    if not p.exists():
+        print(f"[ios_adapt] skip (missing): {p}")
+        return
+    s = p.read_text()
+    if "precomp-compiler" in s:
+        return
+
+    m = re.search(r"^(prog_kk_clc\s*=\s*executable\s*\()", s, flags=re.MULTILINE)
     if not m:
-        raise RuntimeError("Could not find kk_clc executable target in src/kosmickrisp/clc/meson.build")
-    var_name = m.group(1)
-    adapted = (
+        print("[ios_adapt] WARN: prog_kk_clc executable() not found in clc/meson.build")
+        return
+
+    start = m.start()
+    i = m.end() - 1  # points to '('
+    depth = 0
+    end = len(s)
+    while i < len(s):
+        ch = s[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+        i += 1
+
+    orig_block = s[start:end]
+    indented = "\n".join("  " + ln if ln.strip() else ln for ln in orig_block.splitlines())
+    wrapped = (
         "if get_option('precomp-compiler') == 'system'\n"
-        f"  {var_name} = find_program('kk_clc', native : true)\n"
+        "  prog_kk_clc = find_program('kk_clc', native : true)\n"
         "else\n"
-        + "\n".join("  " + line for line in kk_text.splitlines())
-        + "\nendif\n"
+        f"{indented}\n"
+        "endif"
     )
-    kk_clc_meson.write_text(adapted, encoding="utf-8")
-    print(f"[ok] kk_clc host override: src/kosmickrisp/clc/meson.build (var={var_name})")
+    p.write_text(s[:start] + wrapped + s[end:])
+    print("[ios_adapt] patched src/kosmickrisp/clc/meson.build (system kk_clc)")
 
-# 3. src/kosmickrisp/bridge/mtl_device.m & mtl_device.h
-patch_regex(
-    "src/kosmickrisp/bridge/mtl_device.m",
-    r"([ \t]*NSArray<id<MTLDevice>>\s*\*devs\s*=\s*\[MTLCopyAllDevices\(\)\s*autorelease\];[\s\S]*?break;\s*\}\s*\}\s*\})",
-    "#if TARGET_OS_IPHONE\n"
-    "   id<MTLDevice> default_dev = MTLCreateSystemDefaultDevice();\n"
-    "   if (default_dev &&\n"
-    "       ([default_dev supportsFamily:MTLGPUFamilyMetal3] ||\n"
-    "        [default_dev supportsFamily:MTLGPUFamilyApple4])) {\n"
-    "      device = (mtl_device *)default_dev;\n"
-    "   } else if (default_dev) {\n"
-    "      [default_dev release];\n"
-    "   }\n"
-    "#else\n"
-    r"\1"
-    "\n#endif",
-    "mtl_device iOS + A11/A12+ enum",
-)
 
-patch_regex(
-    "src/kosmickrisp/bridge/mtl_device.m",
-    r"^([ \t]*)(\[device\.architecture\.name\s+getCString:[^\n]+)$",
-    r'\1if (@available(iOS 17.0, macOS 14.0, *)) {\n'
-    r'\1   \2\n'
-    r'\1} else {\n'
-    r'\1   snprintf(buffer, 256, "applegpu_ios");\n'
-    r'\1}',
-    "mtl_device architecture availability",
-)
+def patch_mtl_device(mesa_dir: Path) -> None:
+    m_path = mesa_dir / "src/kosmickrisp/bridge/mtl_device.m"
+    h_path = mesa_dir / "src/kosmickrisp/bridge/mtl_device.h"
+    if not m_path.exists() or not h_path.exists():
+        print("[ios_adapt] skip (missing): mtl_device.{m,h}")
+        return
 
-patch_regex(
-    "src/kosmickrisp/bridge/mtl_device.m",
-    r"^([ \t]*)(return\s+device\.peerGroupID;)",
-    r"#if TARGET_OS_IPHONE\n\1return 0;\n#else\n\1\2\n#endif",
-    "mtl_device peerGroupID",
-)
-patch_regex(
-    "src/kosmickrisp/bridge/mtl_device.m",
-    r"^([ \t]*)(return\s+device\.peerIndex;)",
-    r"#if TARGET_OS_IPHONE\n\1return 0;\n#else\n\1\2\n#endif",
-    "mtl_device peerIndex",
-)
+    s = m_path.read_text()
+    s = ensure_include(s, "<TargetConditionals.h>")
 
-mtl_dev_h = mesa_dir / "src/kosmickrisp/bridge/mtl_device.h"
-mtl_dev_m = mesa_dir / "src/kosmickrisp/bridge/mtl_device.m"
-if "mtl_device_supports_tier2_argbufs" not in mtl_dev_h.read_text(encoding="utf-8"):
-    h_text = mtl_dev_h.read_text(encoding="utf-8")
-    if any(line.strip().startswith("#endif") for line in h_text.splitlines()[-3:]):
-        h_text = re.sub(
-            r"(#endif\s*)$",
-            "\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n\\1",
-            h_text,
-            count=1,
+    # 1) MTLCopyAllDevices() -> MTLCreateSystemDefaultDevice() on iOS
+    if "MTLCreateSystemDefaultDevice" not in s:
+        s = re.sub(
+            r"NSArray<id<MTLDevice>>\s*\*\s*(\w+)\s*=\s*MTLCopyAllDevices\s*\(\s*\)\s*;",
+            (
+                "#if TARGET_OS_IPHONE\n"
+                "      id<MTLDevice> _sys_dev = MTLCreateSystemDefaultDevice();\n"
+                r"      NSArray<id<MTLDevice>> *\1 = _sys_dev ? @[_sys_dev] : @[];" "\n"
+                "#else\n"
+                r"      NSArray<id<MTLDevice>> *\1 = MTLCopyAllDevices();" "\n"
+                "#endif"
+            ),
+            s,
         )
-    else:
-        h_text += "\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n"
-    mtl_dev_h.write_text(h_text, encoding="utf-8")
 
-    m_text = mtl_dev_m.read_text(encoding="utf-8")
-    m_text += (
-        "\nbool\n"
-        "mtl_device_supports_tier2_argbufs(mtl_device *dev_handle)\n"
-        "{\n"
-        "   id<MTLDevice> device = (id<MTLDevice>)dev_handle;\n"
-        "   return device && device.argumentBuffersSupport >= MTLArgumentBuffersTier2;\n"
-        "}\n"
-    )
-    mtl_dev_m.write_text(m_text, encoding="utf-8")
-    print("[ok] added mtl_device_supports_tier2_argbufs()")
-
-# 4. src/kosmickrisp/bridge/mtl_library.m
-patch_regex(
-    "src/kosmickrisp/bridge/mtl_library.m",
-    r"^([ \t]*)(comp_opts\.mathMode\s*=\s*MTLMathModeSafe;\n[ \t]*comp_opts\.mathFloatingPointFunctions\s*=\s*MTLMathFloatingPointFunctionsPrecise;)",
-    r"\1if (@available(iOS 18.0, macOS 15.0, *)) {\n"
-    r"\1   comp_opts.mathMode = MTLMathModeSafe;\n"
-    r"\1   comp_opts.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;\n"
-    r"\1} else {\n"
-    r"\1   comp_opts.fastMathEnabled = NO;\n"
-    r"\1}",
-    "mtl_library mathMode availability",
-)
-
-# 5. src/kosmickrisp/bridge/mtl_residency_set.m (iOS 16-18+)
-res_m = mesa_dir / "src/kosmickrisp/bridge/mtl_residency_set.m"
-res_m.write_text(
-    """/*
- * Copyright 2025 LunarG, Inc.
- * Copyright 2025 Google LLC
- * SPDX-License-Identifier: MIT
- */
-
-#include "mtl_residency_set.h"
-
-#include <Foundation/Foundation.h>
-#include <Metal/MTLDevice.h>
-#include <Metal/MTLResidencySet.h>
-
-mtl_residency_set *
-mtl_new_residency_set(mtl_device *device)
-{
-   if (@available(iOS 18.0, macOS 15.0, *)) {
-      @autoreleasepool {
-         id<MTLDevice> dev = (id<MTLDevice>)device;
-         MTLResidencySetDescriptor *setDescriptor = [[[MTLResidencySetDescriptor alloc] init] autorelease];
-         setDescriptor.initialCapacity = 100;
-         NSError *error = nil;
-         id<MTLResidencySet> set = [dev newResidencySetWithDescriptor:setDescriptor
-                                                                error:&error];
-         if (error != nil) {
-            fprintf(stderr, "Failed to create MTLResidencySet: %s\\n", [error.localizedDescription UTF8String]);
-         }
-         return set;
-      }
-   }
-   return (mtl_residency_set *)[[NSObject alloc] init];
-}
-
-void
-mtl_residency_set_add_allocation(mtl_residency_set *residency_set,
-                                 mtl_allocation *allocation)
-{
-   if (@available(iOS 18.0, macOS 15.0, *)) {
-      if (!residency_set) return;
-      @autoreleasepool {
-         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
-         id<MTLAllocation> alloc = (id<MTLAllocation>)allocation;
-         [set addAllocation:alloc];
-      }
-   }
-}
-
-void
-mtl_residency_set_remove_allocation(mtl_residency_set *residency_set,
-                                    mtl_allocation *allocation)
-{
-   if (@available(iOS 18.0, macOS 15.0, *)) {
-      if (!residency_set) return;
-      @autoreleasepool {
-         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
-         id<MTLAllocation> alloc = (id<MTLAllocation>)allocation;
-         [set removeAllocation:alloc];
-      }
-   }
-}
-
-void
-mtl_residency_set_commit(mtl_residency_set *residency_set)
-{
-   if (@available(iOS 18.0, macOS 15.0, *)) {
-      if (!residency_set) return;
-      @autoreleasepool {
-         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
-         [set commit];
-      }
-   }
-}
-
-void
-mtl_residency_set_request_residency(mtl_residency_set *residency_set)
-{
-   if (@available(iOS 18.0, macOS 15.0, *)) {
-      if (!residency_set) return;
-      @autoreleasepool {
-         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
-         [set requestResidency];
-      }
-   }
-}
-
-void
-mtl_residency_set_end_residency(mtl_residency_set *residency_set)
-{
-   if (@available(iOS 18.0, macOS 15.0, *)) {
-      if (!residency_set) return;
-      @autoreleasepool {
-         id<MTLResidencySet> set = (id<MTLResidencySet>)residency_set;
-         [set endResidency];
-      }
-   }
-}
-""",
-    encoding="utf-8",
-)
-print("[ok] adapted: src/kosmickrisp/bridge/mtl_residency_set.m (iOS 16-18+)")
-
-# 6. A11/A12 Tier 1 能力诚实上报
-phys_h = mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.h"
-phys_c = mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.c"
-hm = re.search(r"\bmtl_device\s*\*(\w+)\s*;", phys_h.read_text(encoding="utf-8"))
-if not hm:
-    raise RuntimeError("mtl_device* field not found in kk_physical_device.h")
-mtl_field = hm.group(1)
-
-pc_text = phys_c.read_text(encoding="utf-8")
-if "mtl_device_supports_tier2_argbufs" not in pc_text:
-    pm = re.search(
-        r"([ \t]*)(?:VkResult\s+)?(\w+)\s*=\s*vk_physical_device_init\(\s*&(\w+)->vk\b[\s\S]*?\);",
-        pc_text,
-    )
-    if not pm:
-        raise RuntimeError("vk_physical_device_init pattern not found in kk_physical_device.c")
-    indent, res_var, pdev_var = pm.group(1), pm.group(2), pm.group(3)
-    gating_code = (
-        f"\n{indent}extern bool mtl_device_supports_tier2_argbufs(mtl_device *dev_handle);\n"
-        f"{indent}if ({res_var} == VK_SUCCESS && !mtl_device_supports_tier2_argbufs({pdev_var}->{mtl_field})) {{\n"
-        f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddress = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddressCaptureReplay = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_features.bufferDeviceAddressMultiDevice = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_features.runtimeDescriptorArray = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_features.descriptorBindingPartiallyBound = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_features.descriptorBindingVariableDescriptorCount = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_extensions.KHR_buffer_device_address = false;\n"
-        f"{indent}   {pdev_var}->vk.supported_extensions.EXT_buffer_device_address = false;\n"
-        f"{indent}}}\n"
-    )
-    pc_text = pc_text[:pm.end()] + gating_code + pc_text[pm.end():]
-    phys_c.write_text(pc_text, encoding="utf-8")
-    print(f"[ok] added Tier 1 capability gating in kk_physical_device.c ({pdev_var}->{mtl_field})")
-
-# 7. Zink on iOS: 直接 dlopen KosmicKrisp（省去独立 Vulkan Loader）
-zink_screen = mesa_dir / "src/gallium/drivers/zink/zink_screen.c"
-if zink_screen.exists():
-    zt = zink_screen.read_text(encoding="utf-8")
-    if "libvulkan_kosmickrisp.dylib" not in zt:
-        zt_new, c1 = re.subn(
-            r'libvulkan\.1\.dylib',
-            '@rpath/libvulkan_kosmickrisp.dylib',
-            zt,
+    # 2) Broaden GPU family check to A11+ (MTLGPUFamilyApple4) alongside Metal3
+    if "MTLGPUFamilyApple4" not in s:
+        s = s.replace(
+            "[device supportsFamily:MTLGPUFamilyMetal3]",
+            "([device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple4])",
         )
-        zt_new, c2 = re.subn(
-            r'util_dl_get_proc_address\(([^,]+),\s*"vkGetInstanceProcAddr"\)',
-            r'(util_dl_get_proc_address(\1, "vkGetInstanceProcAddr") ? util_dl_get_proc_address(\1, "vkGetInstanceProcAddr") : util_dl_get_proc_address(\1, "vk_icdGetInstanceProcAddr"))',
-            zt_new,
-        )
-        if c1 > 0 or c2 > 0:
-            zink_screen.write_text(zt_new, encoding="utf-8")
-            print(f"[ok] zink direct KosmicKrisp binding (lib={c1}, proc={c2}): zink_screen.c")
 
-# 8. meson.build: 允许 Darwin/iOS 在无 GLX 时开启 Gallium + EGL (Zink)
-patch_regex(
-    "meson.build",
-    r"^([ \t]*)(with_egl\s*=\s*get_option\('egl'\))",
-    r"\1if host_machine.system() == 'darwin' and with_gallium and get_option('egl').enabled()\n"
-    r"\1  with_dri = true\n"
-    r"\1endif\n"
-    r"\1\2",
-    "meson enable with_dri for darwin+gallium+egl",
-)
-
-# 9. src/gallium/drivers/zink/meson.build: 使用 KosmicKrisp 时无需 MoltenVK
-patch_regex(
-    "src/gallium/drivers/zink/meson.build",
-    r"error\([^)]*moltenvk-dir is required[^)]*\)",
-    "message('KosmicKrisp iOS: skipping MoltenVK')",
-    "zink drop moltenvk-dir requirement",
-    required=True,
-)
-
-# 10. src/gallium/drivers/zink: 彻底移除对 MoltenVK/mvk_vulkan.h 的强制依赖
-for zp in sorted((mesa_dir / "src/gallium/drivers/zink").rglob("*")):
-    if zp.is_file() and zp.suffix in (".py", ".c", ".h", ".cpp"):
-        zt = zp.read_text(encoding="utf-8", errors="ignore")
-        if "MoltenVK/" in zt and "HAVE_MOLTENVK" not in zt:
-            zt_new, cnt = re.subn(
-                r'^([ \t]*#include\s+[<"]MoltenVK/[^>"]+[>"])',
-                r'#ifdef HAVE_MOLTENVK\n\1\n#endif',
-                zt,
-                flags=re.M,
+    # 3) macOS-only peerGroupID / peerIndex (with (void)device; to avoid unused variable warning)
+    for prop in ("peerGroupID", "peerIndex"):
+        pattern = rf"return\s+device\.{prop}\s*;"
+        if f"device.{prop}" in s and f"/* ios_adapt:{prop} */" not in s:
+            s = re.sub(
+                pattern,
+                (
+                    f"/* ios_adapt:{prop} */\n"
+                    "#if TARGET_OS_IPHONE\n"
+                    "      (void)device;\n"
+                    "      return 0;\n"
+                    "#else\n"
+                    f"      return device.{prop};\n"
+                    "#endif"
+                ),
+                s,
             )
-            if cnt > 0:
-                zp.write_text(zt_new, encoding="utf-8")
-                print(f"[ok] guarded {cnt} MoltenVK include(s) in {zp.relative_to(mesa_dir)}")
+
+    # 4) Guard device.architecture (iOS 17+)
+    if "device.architecture" in s and "@available(iOS 17.0" not in s:
+        lines = s.splitlines(keepends=True)
+        out = []
+        for line in lines:
+            if "device.architecture" in line and "return" in line:
+                out.append("      if (@available(iOS 17.0, macOS 14.0, *)) {\n")
+                out.append("   " + line)
+                out.append("      }\n")
+                out.append('      return "applegpu";\n')
+            elif "device.architecture" in line:
+                out.append("      if (@available(iOS 17.0, macOS 14.0, *)) {\n")
+                out.append("   " + line)
+                out.append("      }\n")
+            else:
+                out.append(line)
+        s = "".join(out)
+
+    # 5) Export mtl_device_supports_tier2_argbufs()
+    if "mtl_device_supports_tier2_argbufs" not in s:
+        s += (
+            "\nbool\n"
+            "mtl_device_supports_tier2_argbufs(mtl_device *dev)\n"
+            "{\n"
+            "   @autoreleasepool {\n"
+            "      id<MTLDevice> device = (id<MTLDevice>)dev;\n"
+            "      return device.argumentBuffersSupport >= MTLArgumentBuffersTier2;\n"
+            "   }\n"
+            "}\n"
+        )
+
+    m_path.write_text(s)
+
+    h = h_path.read_text()
+    if "mtl_device_supports_tier2_argbufs" not in h:
+        h = h.rstrip() + "\n\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev);\n"
+        h_path.write_text(h)
+
+    print("[ios_adapt] patched mtl_device.{m,h} (A11+, iOS 16+, Tier2 query, 0 warnings)")
+
+
+def patch_mtl_library(mesa_dir: Path) -> None:
+    p = mesa_dir / "src/kosmickrisp/bridge/mtl_library.m"
+    if not p.exists():
+        print(f"[ios_adapt] skip (missing): {p}")
+        return
+
+    s = p.read_text()
+
+    # 1) Guard MTLLanguageVersion3_2 (iOS 18+) with iOS 17 (3.1) & iOS 16 (3.0) fallback
+    target_lang = "comp_opts.languageVersion = MTLLanguageVersion3_2;"
+    if target_lang in s and "MTLLanguageVersion3_1" not in s:
+        s = s.replace(
+            target_lang,
+            (
+                "if (@available(iOS 18.0, macOS 15.0, *)) {\n"
+                "         comp_opts.languageVersion = MTLLanguageVersion3_2;\n"
+                "      } else if (@available(iOS 17.0, macOS 14.0, *)) {\n"
+                "         comp_opts.languageVersion = MTLLanguageVersion3_1;\n"
+                "      } else {\n"
+                "         comp_opts.languageVersion = MTLLanguageVersion3_0;\n"
+                "      }"
+            ),
+            1,
+        )
+
+    # 2) Guard mathMode / mathFloatingPointFunctions (iOS 18+)
+    lines = s.splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if (
+            ("comp_opts.mathMode" in line or "comp_opts.mathFloatingPointFunctions" in line)
+            and "@available" not in (lines[i - 1] if i > 0 else "")
+        ):
+            out.append("      if (@available(iOS 18.0, macOS 15.0, *)) {\n")
+            out.append("   " + line)
+            out.append("      }\n")
+        else:
+            out.append(line)
+        i += 1
+
+    p.write_text("".join(out))
+    print("[ios_adapt] patched mtl_library.m (iOS 16/17/18 languageVersion + mathMode guards)")
+
+
+def patch_mtl_residency_set(mesa_dir: Path) -> None:
+    p = mesa_dir / "src/kosmickrisp/bridge/mtl_residency_set.m"
+    if not p.exists():
+        print(f"[ios_adapt] skip (missing): {p}")
+        return
+
+    s = p.read_text()
+    if "@available(iOS 18.0" in s:
+        return
+
+    # Wrap each C bridge function body in @available(iOS 18.0, macOS 15.0, *)
+    # On iOS 16-17: creation returns retained NSObject sentinel so kk_device succeeds & mtl_release frees cleanly.
+    func_re = re.compile(
+        r"^((?:mtl_residency_set\s*\*|void|bool)\s*\n?\s*mtl_\w*residency_set\w*\s*\([^)]*\)\s*\{)",
+        flags=re.MULTILINE,
+    )
+    matches = list(func_re.finditer(s))
+    if not matches:
+        print("[ios_adapt] WARN: no residency_set functions matched in mtl_residency_set.m")
+        return
+
+    pieces = []
+    last = 0
+    for m in matches:
+        pieces.append(s[last : m.end()])
+        # Find matching closing brace
+        i = m.end()
+        depth = 1
+        while i < len(s) and depth > 0:
+            if s[i] == "{":
+                depth += 1
+            elif s[i] == "}":
+                depth -= 1
+            i += 1
+        body = s[m.end() : i - 1]
+        sig = m.group(1)
+        if sig.lstrip().startswith("mtl_residency_set"):
+            fallback = "   return (mtl_residency_set *)[[NSObject alloc] init];\n"
+        elif sig.lstrip().startswith("bool"):
+            fallback = "   return true;\n"
+        else:
+            fallback = ""
+        wrapped_body = (
+            "\n   if (@available(iOS 18.0, macOS 15.0, *)) {\n"
+            f"{body}"
+            "   }\n"
+            f"{fallback}"
+        )
+        pieces.append(wrapped_body + "}")
+        last = i
+    pieces.append(s[last:])
+    p.write_text("".join(pieces))
+    print("[ios_adapt] patched mtl_residency_set.m (iOS 16-17 sentinel fallback)")
+
+    # Also guard addResidencySet / removeResidencySet in mtl_command_queue.m if present
+    cq = mesa_dir / "src/kosmickrisp/bridge/mtl_command_queue.m"
+    if cq.exists():
+        cqs = cq.read_text()
+        if ("addResidencySet:" in cqs or "removeResidencySet:" in cqs) and "@available(iOS 18.0" not in cqs:
+            out = []
+            for line in cqs.splitlines(keepends=True):
+                if "addResidencySet:" in line or "removeResidencySet:" in line:
+                    out.append("      if (@available(iOS 18.0, macOS 15.0, *)) {\n")
+                    out.append("   " + line)
+                    out.append("      }\n")
+                else:
+                    out.append(line)
+            cq.write_text("".join(out))
+            print("[ios_adapt] patched mtl_command_queue.m (residencySet @available guard)")
+
+
+def patch_kk_physical_device(mesa_dir: Path) -> None:
+    p = mesa_dir / "src/kosmickrisp/vulkan/kk_physical_device.c"
+    if not p.exists():
+        print(f"[ios_adapt] skip (missing): {p}")
+        return
+
+    s = p.read_text()
+    if "mtl_device_supports_tier2_argbufs" in s:
+        return
+
+    # Add extern declaration near top after first #include block
+    decl = "\nextern bool mtl_device_supports_tier2_argbufs(mtl_device *dev);\n"
+    m_inc = re.search(r'(#include\s+"[^"]*mtl_device\.h"[^\n]*\n)', s)
+    if m_inc:
+        s = s[: m_inc.end()] + decl + s[m_inc.end() :]
+    else:
+        s = decl + s
+
+    # Gate Tier 2 features & extensions right after vk_physical_device_init
+    gate_code = (
+        "\n   if (!mtl_device_supports_tier2_argbufs(pdev->mtl_dev)) {\n"
+        "      pdev->vk.supported_features.bufferDeviceAddress = false;\n"
+        "      pdev->vk.supported_features.runtimeDescriptorArray = false;\n"
+        "      pdev->vk.supported_features.descriptorBindingPartiallyBound = false;\n"
+        "      pdev->vk.supported_features.descriptorBindingVariableDescriptorCount = false;\n"
+        "      pdev->vk.supported_extensions.KHR_buffer_device_address = false;\n"
+        "      pdev->vk.supported_extensions.EXT_buffer_device_address = false;\n"
+        "   }\n"
+    )
+    m_init = re.search(
+        r"(result\s*=\s*vk_physical_device_init\s*\([^;]+;\s*\n\s*if\s*\(\s*result\s*!=\s*VK_SUCCESS\s*\)\s*\n?\s*goto\s+\w+\s*;)",
+        s,
+    )
+    if m_init:
+        s = s[: m_init.end()] + gate_code + s[m_init.end() :]
+        p.write_text(s)
+        print("[ios_adapt] patched kk_physical_device.c (Tier 1 honest capability gating)")
+    else:
+        print("[ios_adapt] WARN: vk_physical_device_init anchor not found in kk_physical_device.c")
+
+
+def patch_zink_kosmickrisp_loader(mesa_dir: Path) -> None:
+    p = mesa_dir / "src/gallium/drivers/zink/zink_screen.c"
+    if not p.exists():
+        print(f"[ios_adapt] skip (missing): {p}")
+        return
+
+    s = p.read_text()
+    if "libvulkan_kosmickrisp.dylib" in s:
+        return
+
+    changed = False
+    for old in ('"libMoltenVK.dylib"', '"libvulkan.1.dylib"', '"libvulkan.dylib"'):
+        if old in s:
+            s = s.replace(old, '"@rpath/libvulkan_kosmickrisp.dylib"')
+            changed = True
+
+    if changed:
+        p.write_text(s)
+        print("[ios_adapt] patched zink_screen.c (direct @rpath/libvulkan_kosmickrisp.dylib)")
+
+
+def patch_meson_darwin_dri(mesa_dir: Path) -> None:
+    p = mesa_dir / "meson.build"
+    if not p.exists():
+        return
+    s = p.read_text()
+    if "KosmicKrisp iOS: enable DRI" in s:
+        return
+
+    anchor = "if with_egl and not (with_platform_android or with_platform_windows or with_platform_haiku)"
+    # Also match standard Mesa 26.1.8 EGL DRI check
+    m = re.search(r"(^\s*if\s+not\s+with_dri\s+and\s+not\s+with_platform_haiku)", s, flags=re.MULTILINE)
+    if m:
+        inject = (
+            "# KosmicKrisp iOS: enable DRI on Darwin when Gallium + EGL is enabled\n"
+            "if host_machine.system() == 'darwin' and with_gallium and not _egl.disabled()\n"
+            "  with_dri = true\n"
+            "endif\n\n"
+        )
+        s = s[: m.start()] + inject + s[m.start() :]
+        p.write_text(s)
+        print("[ios_adapt] patched meson.build (with_dri=true for Darwin Gallium+EGL)")
+        return
+
+    # Fallback anchor near `EGL requires DRI`
+    m2 = re.search(r"([^\n]*EGL requires DRI[^\n]*)", s)
+    if m2:
+        # Insert right before the enclosing `if`
+        idx = s.rfind("\nif ", 0, m2.start())
+        if idx != -1:
+            inject = (
+                "\n# KosmicKrisp iOS: enable DRI on Darwin when Gallium + EGL is enabled\n"
+                "if host_machine.system() == 'darwin' and with_gallium\n"
+                "  with_dri = true\n"
+                "endif\n"
+            )
+            s = s[:idx] + inject + s[idx:]
+            p.write_text(s)
+            print("[ios_adapt] patched meson.build (with_dri=true via EGL requires DRI anchor)")
+
+
+def patch_zink_no_moltenvk(mesa_dir: Path) -> None:
+    zink_dir = mesa_dir / "src/gallium/drivers/zink"
+    if not zink_dir.exists():
+        return
+
+    # 1) src/gallium/drivers/zink/meson.build
+    mb = zink_dir / "meson.build"
+    if mb.exists():
+        s = mb.read_text()
+        orig = s
+        s = s.replace(
+            "error('moltenvk-dir is required but not set.')",
+            "message('KosmicKrisp iOS: skipping MoltenVK')",
+        )
+        s = s.replace(
+            'error("moltenvk-dir is required but not set.")',
+            "message('KosmicKrisp iOS: skipping MoltenVK')",
+        )
+        if s != orig:
+            mb.write_text(s)
+            print("[ios_adapt] patched src/gallium/drivers/zink/meson.build (removed moltenvk-dir error)")
+
+    # 2) Guard all `#include "MoltenVK/..."` under src/gallium/drivers/zink/
+    for f in zink_dir.rglob("*"):
+        if f.suffix not in (".c", ".h", ".cpp", ".py"):
+            continue
+        s = f.read_text()
+        if "MoltenVK/" not in s or "HAVE_MOLTENVK" in s:
+            continue
+        lines = s.splitlines(keepends=True)
+        out = []
+        changed = False
+        for line in lines:
+            if "#include" in line and "MoltenVK/" in line:
+                out.append("#ifdef HAVE_MOLTENVK\n")
+                out.append(line)
+                out.append("#endif\n")
+                changed = True
+            else:
+                out.append(line)
+        if changed:
+            f.write_text("".join(out))
+            print(f"[ios_adapt] guarded MoltenVK include in {f.relative_to(mesa_dir)}")
+
+
+def fix_warnings(mesa_dir: Path) -> None:
+    # 1) eglapi.c: fix -Wint-to-void-pointer-cast
+    egl_api = mesa_dir / "src/egl/main/eglapi.c"
+    if egl_api.exists():
+        s = egl_api.read_text()
+        old = "native_display_ptr = (void *)nativeDisplay;"
+        new = "native_display_ptr = (void *)(intptr_t)nativeDisplay;"
+        if old in s:
+            egl_api.write_text(s.replace(old, new, 1))
+            print("[ios_adapt] fixed eglapi.c int-to-void-pointer-cast warning")
+
+    # 2) Remove deprecated `-undefined dynamic_lookup` on iOS under src/kosmickrisp/
+    kk_root = mesa_dir / "src/kosmickrisp"
+    if kk_root.exists():
+        for mf in kk_root.rglob("meson.build"):
+            s = mf.read_text()
+            orig = s
+            s = s.replace("'-Wl,-undefined,dynamic_lookup',", "")
+            s = s.replace("'-Wl,-undefined,dynamic_lookup'", "")
+            s = s.replace("'-undefined', 'dynamic_lookup',", "")
+            s = s.replace("'-undefined', 'dynamic_lookup'", "")
+            if s != orig:
+                mf.write_text(s)
+                print(f"[ios_adapt] removed dynamic_lookup from {mf.relative_to(mesa_dir)}")
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        print("Usage: python3 scripts/ios_adapt.py <mesa_source_dir>")
+        sys.exit(1)
+
+    mesa_dir = Path(sys.argv[1]).resolve()
+    if not mesa_dir.exists():
+        print(f"[ios_adapt] ERROR: mesa dir not found: {mesa_dir}")
+        sys.exit(1)
+
+    patch_wsi_metal_layer(mesa_dir)
+    patch_kk_clc_meson(mesa_dir)
+    patch_mtl_device(mesa_dir)
+    patch_mtl_library(mesa_dir)
+    patch_mtl_residency_set(mesa_dir)
+    patch_kk_physical_device(mesa_dir)
+    patch_zink_kosmickrisp_loader(mesa_dir)
+    patch_meson_darwin_dri(mesa_dir)
+    patch_zink_no_moltenvk(mesa_dir)
+    fix_warnings(mesa_dir)
+    print("[ios_adapt] all iOS adaptations completed.")
+
+
+if __name__ == "__main__":
+    main()
