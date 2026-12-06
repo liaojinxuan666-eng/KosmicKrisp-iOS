@@ -301,3 +301,18 @@ patch_regex(
     "zink drop moltenvk-dir requirement",
     required=True,
 )
+
+# 10. src/gallium/drivers/zink: 彻底移除对 MoltenVK/mvk_vulkan.h 的强制依赖
+for zp in sorted((mesa_dir / "src/gallium/drivers/zink").rglob("*")):
+    if zp.is_file() and zp.suffix in (".py", ".c", ".h", ".cpp"):
+        zt = zp.read_text(encoding="utf-8", errors="ignore")
+        if "MoltenVK/" in zt and "HAVE_MOLTENVK" not in zt:
+            zt_new, cnt = re.subn(
+                r'^([ \t]*#include\s+[<"]MoltenVK/[^>"]+[>"])',
+                r'#ifdef HAVE_MOLTENVK\n\1\n#endif',
+                zt,
+                flags=re.M,
+            )
+            if cnt > 0:
+                zp.write_text(zt_new, encoding="utf-8")
+                print(f"[ok] guarded {cnt} MoltenVK include(s) in {zp.relative_to(mesa_dir)}")
