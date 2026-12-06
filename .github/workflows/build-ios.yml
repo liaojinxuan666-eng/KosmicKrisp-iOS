@@ -1,0 +1,100 @@
+name: Build KosmicKrisp for iOS (arm64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  # KosmicKrisp 迁移 Metal 4 (c08dba83025) 之前的最后一个 Metal 3 基线
+  MESA_METAL4_COMMIT: c08dba83025
+  MESA_REPO: https://gitlab.freedesktop.org/mesa/mesa.git
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          brew install meson ninja cmake pkg-config llvm spirv-tools spirv-llvm-translator libclc
+          python3 -m pip install --break-system-packages mako packaging pyyaml
+          echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
+
+      - name: Checkout Mesa pre-Metal-4 baseline
+        run: |
+          git clone --filter=blob:none --no-checkout "$MESA_REPO" mesa
+          cd mesa
+          git fetch origin "$MESA_METAL4_COMMIT"
+          git checkout "${MESA_METAL4_COMMIT}~1"
+          git log -1 --oneline
+
+      - name: Apply iOS & A12 compatibility patches
+        run: |
+          cd mesa
+          if ls ../patches/*.patch 1> /dev/null 2>&1; then
+            for p in ../patches/*.patch; do
+              echo "Applying $p"
+              git apply --verbose "$p"
+            done
+          fi
+
+      - name: Stage 1 - Build host mesa_clc & vtn_bindgen2
+        run: |
+          export PATH="$(brew --prefix llvm)/bin:$PATH"
+          export PKG_CONFIG_PATH="$(brew --prefix libclc)/share/pkgconfig:$(brew --prefix spirv-llvm-translator)/lib/pkgconfig:$(brew --prefix spirv-tools)/lib/pkgconfig"
+          meson setup build-host mesa \
+            --buildtype=release \
+            -Dprefix="$PWD/host-tools" \
+            -Dplatforms= \
+            -Dvulkan-drivers= \
+            -Dgallium-drivers= \
+            -Dopengl=false \
+            -Dglx=disabled \
+            -Degl=disabled \
+            -Dmesa-clc=enabled \
+            -Dinstall-mesa-clc=true \
+            -Dzstd=disabled
+          ninja -C build-host install
+          ls -la "$PWD/host-tools/bin"
+
+      - name: Generate iOS cross file
+        run: |
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "Using iOS SDK: $IOS_SDK"
+          sed "s|@IOS_SDK@|$IOS_SDK|g" cross/ios-arm64.cross.in > ios-arm64.cross
+
+      - name: Stage 2 - Cross-compile KosmicKrisp for iOS arm64
+        run: |
+          export PATH="$PWD/host-tools/bin:$PATH"
+          meson setup build-ios mesa \
+            --cross-file ios-arm64.cross \
+            --buildtype=release \
+            -Dprefix="$PWD/out-ios" \
+            -Dplatforms=macos \
+            -Dvulkan-drivers=kosmickrisp \
+            -Dgallium-drivers= \
+            -Dopengl=false \
+            -Dglx=disabled \
+            -Degl=disabled \
+            -Dllvm=disabled \
+            -Dmesa-clc=system \
+            -Dzstd=disabled \
+            -Dvulkan-manifest-per-architecture=false
+          ninja -C build-ios install
+
+      - name: Fix install_name & ad-hoc sign dylib
+        run: |
+          DYLIB=$(find out-ios -name "libvulkan_kosmickrisp*.dylib" | head -n 1)
+          install_name_tool -id "@rpath/libvulkan_kosmickrisp.dylib" "$DYLIB"
+          codesign --force --sign - "$DYLIB"
+          otool -L "$DYLIB"
+          file "$DYLIB"
+
+      - name: Upload iOS Vulkan driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kosmickrisp-ios-arm64
+          path: out-ios/
