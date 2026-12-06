@@ -293,11 +293,11 @@ patch_regex(
     "meson enable with_dri for darwin+gallium+egl",
 )
 
-# 9. src/gallium/drivers/zink/meson.build: 使用 KosmicKrisp 时无需 MoltenVK
+# 9. src/gallium/drivers/zink/meson.build: 使用 KosmicKrisp 时无需 MoltenVK（支持跨行 error()）
 patch_regex(
     "src/gallium/drivers/zink/meson.build",
-    r"^([ \t]*)(error\([^\n]*moltenvk-dir[^\n]*\))",
-    r"\1# disabled for KosmicKrisp: \2",
+    r"error\([^)]*moltenvk-dir[^)]*\)",
+    "message('KosmicKrisp iOS: skipping MoltenVK')",
     "zink drop moltenvk-dir requirement",
-    required=False,
+    required=True,
 )
