@@ -1,0 +1,73 @@
+name: Build KosmicKrispTest iOS IPA (arm64)
+
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - '.github/workflows/build-test-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan headers & glslang
+        run: |
+          brew install vulkan-headers glslang
+
+      - name: Download latest libvulkan_kosmickrisp.dylib artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_ID=$(gh run list --workflow="build-ios.yml" --status=success --limit=1 --json databaseId --jq '.[0].databaseId')
+          echo "Downloading driver from build-ios run: $RUN_ID"
+          gh run download "$RUN_ID" -n kosmickrisp-ios-arm64 -D driver
+          ls -la driver/
+
+      - name: Compile test compute shader to SPIR-V header
+        run: |
+          glslangValidator -V tests/add.comp -o add_comp.spv
+          xxd -i add_comp.spv > tests/add_comp_spv.h
+
+      - name: Build KosmicKrispTest.app & package IPA
+        run: |
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          VK_INC="$(brew --prefix vulkan-headers)/include"
+
+          APP_DIR="Payload/KosmicKrispTest.app"
+          mkdir -p "$APP_DIR/Frameworks" out-ipa
+          cp app/Info.plist "$APP_DIR/Info.plist"
+          cp driver/libvulkan_kosmickrisp.dylib "$APP_DIR/Frameworks/"
+
+          # 编译 vk_smoke_test.c（将 main 重命名为 vk_smoke_main，无需修改原文件）
+          xcrun -sdk iphoneos clang \
+            -arch arm64 -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 \
+            -Dmain=vk_smoke_main -I"$VK_INC" -Itests \
+            -c tests/vk_smoke_test.c -o vk_smoke_test.o
+
+          # 编译并链接 UIKit App
+          xcrun -sdk iphoneos clang \
+            -arch arm64 -isysroot "$IOS_SDK" -miphoneos-version-min=16.0 -O2 -fobjc-arc \
+            app/main.m vk_smoke_test.o \
+            -framework UIKit -framework Foundation -framework Metal -framework QuartzCore \
+            -o "$APP_DIR/KosmicKrispTest"
+
+          codesign --force --sign - "$APP_DIR/Frameworks/libvulkan_kosmickrisp.dylib"
+          codesign --force --sign - "$APP_DIR"
+
+          zip -qr out-ipa/KosmicKrispTest.ipa Payload
+          ls -lh out-ipa/KosmicKrispTest.ipa
+
+      - name: Upload KosmicKrispTest.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: kosmickrisp-test-ipa
+          path: out-ipa/KosmicKrispTest.ipa
