@@ -1,0 +1,116 @@
+name: Build KosmicKrisp + Zink (Vulkan + OpenGL) for iOS (arm64)
+
+on:
+  push:
+    paths:
+      - 'scripts/ios_adapt.py'
+      - 'cross/ios-arm64.cross.in'
+      - '.github/workflows/build-ios-zink.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ios-zink:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          create-symlink: true
+          key: kosmickrisp-zink-ios-arm64
+
+      - name: Install host build dependencies
+        run: |
+          brew install meson ninja cmake pkg-config llvm spirv-tools spirv-llvm-translator libclc bison flex
+          python3 -m pip install --break-system-packages mako packaging pyyaml
+          echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
+          echo "$(brew --prefix bison)/bin" >> $GITHUB_PATH
+
+      - name: Download Mesa 26.1.8 (Metal 3.2 baseline)
+        run: |
+          curl -fL --retry 3 https://archive.mesa3d.org/mesa-26.1.8.tar.xz -o mesa.tar.xz
+          tar -xf mesa.tar.xz
+          mv mesa-26.1.8 mesa
+
+      - name: Adapt Mesa source for iOS (KosmicKrisp + Zink)
+        run: |
+          python3 scripts/ios_adapt.py mesa
+
+      - name: Stage 1 - Build host compiler tools (mesa_clc / vtn_bindgen2 / kk_clc)
+        run: |
+          export LLVM_CONFIG="$(brew --prefix llvm)/bin/llvm-config"
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix llvm)/bin:$PATH"
+          export PKG_CONFIG_PATH="$(brew --prefix libclc)/share/pkgconfig:$(brew --prefix spirv-llvm-translator)/lib/pkgconfig:$(brew --prefix spirv-tools)/lib/pkgconfig"
+
+          meson setup build-host mesa \
+            --buildtype=release \
+            -Dplatforms=macos \
+            -Dvulkan-drivers=kosmickrisp \
+            -Dgallium-drivers= \
+            -Dopengl=false \
+            -Dzstd=disabled \
+            -Dinstall-mesa-clc=true \
+            -Dinstall-precomp-compiler=true
+
+          TARGETS="mesa_clc vtn_bindgen2"
+          if ninja -C build-host -t targets all | grep -q 'kk_clc'; then
+            TARGETS="$TARGETS kk_clc"
+          fi
+          meson compile -C build-host $TARGETS
+
+      - name: Generate iOS cross file
+        run: |
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          sed "s|@IOS_SDK@|$IOS_SDK|g" cross/ios-arm64.cross.in > ios-arm64.cross
+
+      - name: Stage 2 - Cross-compile KosmicKrisp + Zink (Vulkan + OpenGL + EGL) for iOS arm64
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$PWD/build-host/src/compiler/clc:$PWD/build-host/src/compiler/spirv:$PWD/build-host/src/kosmickrisp/clc:$PATH"
+
+          meson setup build-ios mesa \
+            --cross-file ios-arm64.cross \
+            --buildtype=release \
+            --prefer-static \
+            -Dprefix="$PWD/out-ios-zink" \
+            -Dplatforms=macos \
+            -Dvulkan-drivers=kosmickrisp \
+            -Dgallium-drivers=zink \
+            -Dopengl=true \
+            -Dgles1=disabled \
+            -Dgles2=enabled \
+            -Degl=enabled \
+            -Degl-native-platform=surfaceless \
+            -Dglx=disabled \
+            -Dgbm=disabled \
+            -Dxmlconfig=disabled \
+            -Dllvm=disabled \
+            -Dmesa-clc=system \
+            -Dprecomp-compiler=system \
+            -Dspirv-tools=disabled \
+            -Dzstd=disabled
+
+          meson compile -C build-ios --ninja-args=-k0
+          meson install -C build-ios
+
+      - name: Fix install_name & ad-hoc sign all dylibs
+        run: |
+          find out-ios-zink -name "*.dylib" -type f | while read -r f; do
+            base=$(basename "$f")
+            echo "Fixing $f -> @rpath/$base"
+            install_name_tool -id "@rpath/$base" "$f" || true
+            # 将内部互相引用的绝对路径改为 @rpath
+            otool -L "$f" | awk '/out-ios-zink/{print $1}' | while read -r dep; do
+              dep_base=$(basename "$dep")
+              install_name_tool -change "$dep" "@rpath/$dep_base" "$f" || true
+            done
+            codesign --force --sign - "$f"
+          done
+          ls -lh out-ios-zink/lib/
+
+      - name: Upload KosmicKrisp + Zink iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kosmickrisp-zink-ios-arm64
+          path: out-ios-zink/
