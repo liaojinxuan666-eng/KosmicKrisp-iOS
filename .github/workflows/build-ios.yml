@@ -30,11 +30,9 @@ jobs:
           tar -xf mesa.tar.xz
           mv mesa-26.1.8 mesa
 
-      - name: Overlay custom iOS source files
+      - name: Adapt Mesa source for iOS
         run: |
-          if [ -d override ]; then
-            cp -Rv override/. mesa/
-          fi
+          python3 scripts/ios_adapt.py mesa
 
       - name: Stage 1 - Build host compiler tools (mesa_clc / vtn_bindgen2 / kk_clc)
         run: |
@@ -85,7 +83,7 @@ jobs:
             -Dspirv-tools=disabled \
             -Dzstd=disabled
 
-          meson compile -C build-ios vulkan_kosmickrisp
+          meson compile -C build-ios --ninja-args=-k0 vulkan_kosmickrisp
 
       - name: Package & ad-hoc sign dylib
         run: |
