@@ -377,15 +377,34 @@ def fix_zink_no_moltenvk(mesa: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 9. Zink loads the KosmicKrisp driver directly
+# 9. Zink loads the KosmicKrisp ICD directly (and resolves vk_icdGetInstanceProcAddr)
 # ---------------------------------------------------------------------------
 def fix_zink_kosmickrisp_loader(mesa: Path) -> None:
+    path = mesa / "src/gallium/drivers/zink/zink_screen.c"
     patch_text(
-        mesa / "src/gallium/drivers/zink/zink_screen.c",
+        path,
         "zink_screen.c: load @rpath/libvulkan_kosmickrisp.dylib",
         '#define VK_LIBNAME "libvulkan.1.dylib"',
         '#define VK_LIBNAME "@rpath/libvulkan_kosmickrisp.dylib"',
     )
+    label = "zink_screen.c: use vk_icdGetInstanceProcAddr"
+    if not path.exists():
+        fail(label, f"{path} not found")
+        return
+    text = read_text(path)
+    if "vk_icdGetInstanceProcAddr" in text:
+        already(label)
+        return
+    new_text, n = re.subn(
+        r'util_dl_get_proc_address\(([^,]+),\s*"vkGetInstanceProcAddr"\)',
+        r'util_dl_get_proc_address(\1, "vk_icdGetInstanceProcAddr")',
+        text,
+    )
+    if n == 0:
+        fail(label, 'util_dl_get_proc_address(..., "vkGetInstanceProcAddr") not found')
+        return
+    write_text(path, new_text)
+    ok(label, f"{n} call(s)")
 
 
 # ---------------------------------------------------------------------------
