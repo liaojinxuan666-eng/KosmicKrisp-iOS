@@ -361,17 +361,15 @@ def fix_meson_darwin_dri(mesa: Path) -> None:
         return
 
     text = read_text(path)
-    # Prevent Darwin from disabling with_dri when gallium + egl are enabled
-    old_block = "if host_machine.system() == 'darwin'"
-    if old_block in text and "# ios_adapt: keep with_dri" not in text:
+    if "# ios_adapt: keep with_dri" not in text:
         text = re.sub(
             r"(with_dri\s*=\s*)false(\s*\n)",
-            r"\1with_gallium and with_egl # ios_adapt: keep with_dri\2",
+            r"\1true # ios_adapt: keep with_dri\2",
             text,
             count=1,
         )
         write_text(path, text)
-        print("[PATCHED] meson.build (keep with_dri enabled on Darwin for EGL+Zink)")
+        print("[PATCHED] meson.build (keep with_dri = true on Darwin for EGL+Zink)")
     else:
         print("[OK] meson.build already adapted")
 
