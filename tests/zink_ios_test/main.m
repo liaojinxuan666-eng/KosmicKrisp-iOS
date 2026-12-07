@@ -20,33 +20,33 @@ typedef int32_t EGLint;
 typedef intptr_t EGLAttrib;
 typedef void *EGLNativeDisplayType;
 
-#define EGL_FALSE                         0
-#define EGL_TRUE                          1
-#define EGL_NO_DISPLAY                    ((EGLDisplay)0)
-#define EGL_NO_CONTEXT                    ((EGLContext)0)
-#define EGL_NO_SURFACE                    ((EGLSurface)0)
-#define EGL_DEFAULT_DISPLAY               ((EGLNativeDisplayType)0)
-#define EGL_NONE                          0x3038
-#define EGL_VENDOR                        0x3053
-#define EGL_VERSION                       0x3054
-#define EGL_CLIENT_APIS                   0x308D
-#define EGL_SURFACE_TYPE                  0x3033
-#define EGL_PBUFFER_BIT                   0x0001
-#define EGL_RENDERABLE_TYPE               0x3040
-#define EGL_OPENGL_ES2_BIT                0x0004
-#define EGL_OPENGL_BIT                    0x0008
-#define EGL_OPENGL_ES3_BIT                0x0040
-#define EGL_RED_SIZE                      0x3024
-#define EGL_GREEN_SIZE                    0x3023
-#define EGL_BLUE_SIZE                     0x3022
-#define EGL_ALPHA_SIZE                    0x3021
-#define EGL_OPENGL_ES_API                 0x30A0
-#define EGL_OPENGL_API                    0x30A2
-#define EGL_CONTEXT_MAJOR_VERSION         0x3098
-#define EGL_CONTEXT_MINOR_VERSION         0x30FB
-#define EGL_CONTEXT_OPENGL_PROFILE_MASK   0x30FD
+#define EGL_FALSE                           0
+#define EGL_TRUE                            1
+#define EGL_NO_DISPLAY                      ((EGLDisplay)0)
+#define EGL_NO_CONTEXT                      ((EGLContext)0)
+#define EGL_NO_SURFACE                      ((EGLSurface)0)
+#define EGL_DEFAULT_DISPLAY                 ((EGLNativeDisplayType)0)
+#define EGL_NONE                            0x3038
+#define EGL_VENDOR                          0x3053
+#define EGL_VERSION                         0x3054
+#define EGL_CLIENT_APIS                     0x308D
+#define EGL_SURFACE_TYPE                    0x3033
+#define EGL_PBUFFER_BIT                     0x0001
+#define EGL_RENDERABLE_TYPE                 0x3040
+#define EGL_OPENGL_ES2_BIT                  0x0004
+#define EGL_OPENGL_BIT                      0x0008
+#define EGL_OPENGL_ES3_BIT                  0x0040
+#define EGL_RED_SIZE                        0x3024
+#define EGL_GREEN_SIZE                      0x3023
+#define EGL_BLUE_SIZE                       0x3022
+#define EGL_ALPHA_SIZE                      0x3021
+#define EGL_OPENGL_ES_API                   0x30A0
+#define EGL_OPENGL_API                      0x30A2
+#define EGL_CONTEXT_MAJOR_VERSION           0x3098
+#define EGL_CONTEXT_MINOR_VERSION           0x30FB
+#define EGL_CONTEXT_OPENGL_PROFILE_MASK     0x30FD
 #define EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT 0x00000001
-#define EGL_PLATFORM_SURFACELESS_MESA     0x31DD
+#define EGL_PLATFORM_SURFACELESS_MESA       0x31DD
 
 typedef unsigned int GLenum;
 typedef unsigned char GLboolean;
@@ -58,29 +58,29 @@ typedef float GLfloat;
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
 
-#define GL_VENDOR                         0x1F00
-#define GL_RENDERER                       0x1F01
-#define GL_VERSION                        0x1F02
-#define GL_SHADING_LANGUAGE_VERSION       0x8B8C
-#define GL_COLOR_BUFFER_BIT               0x00004000
-#define GL_TRIANGLES                      0x0004
-#define GL_FLOAT                          0x1406
-#define GL_UNSIGNED_BYTE                  0x1401
-#define GL_RGBA                           0x1908
-#define GL_RGBA8                          0x8058
-#define GL_TEXTURE_2D                     0x0DE1
-#define GL_TEXTURE_MIN_FILTER             0x2801
-#define GL_TEXTURE_MAG_FILTER             0x2800
-#define GL_LINEAR                         0x2601
-#define GL_FRAMEBUFFER                    0x8D40
-#define GL_COLOR_ATTACHMENT0              0x8CE0
-#define GL_FRAMEBUFFER_COMPLETE           0x8CD5
-#define GL_VERTEX_SHADER                  0x8B31
-#define GL_FRAGMENT_SHADER                0x8B30
-#define GL_COMPILE_STATUS                 0x8B81
-#define GL_LINK_STATUS                    0x8B82
-#define GL_ARRAY_BUFFER                   0x8892
-#define GL_STATIC_DRAW                    0x88E4
+#define GL_VENDOR                           0x1F00
+#define GL_RENDERER                         0x1F01
+#define GL_VERSION                          0x1F02
+#define GL_SHADING_LANGUAGE_VERSION         0x8B8C
+#define GL_COLOR_BUFFER_BIT                 0x00004000
+#define GL_TRIANGLES                        0x0004
+#define GL_FLOAT                            0x1406
+#define GL_UNSIGNED_BYTE                    0x1401
+#define GL_RGBA                             0x1908
+#define GL_RGBA8                            0x8058
+#define GL_TEXTURE_2D                       0x0DE1
+#define GL_TEXTURE_MIN_FILTER               0x2801
+#define GL_TEXTURE_MAG_FILTER               0x2800
+#define GL_LINEAR                           0x2601
+#define GL_FRAMEBUFFER                      0x8D40
+#define GL_COLOR_ATTACHMENT0                0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE             0x8CD5
+#define GL_VERTEX_SHADER                    0x8B31
+#define GL_FRAGMENT_SHADER                  0x8B30
+#define GL_COMPILE_STATUS                   0x8B81
+#define GL_LINK_STATUS                      0x8B82
+#define GL_ARRAY_BUFFER                     0x8892
+#define GL_STATIC_DRAW                      0x88E4
 
 // EGL function pointers
 typedef EGLDisplay (*PFN_eglGetPlatformDisplay)(EGLenum, void *, const EGLAttrib *);
@@ -204,7 +204,7 @@ static const int kFBOSize = 512;
     BOOL _renderReady;
 }
 @property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) UIButton *copyBtn;
+@property (nonatomic, strong) UIButton *logCopyButton;
 @property (nonatomic, strong) UIImageView *previewView;
 @property (nonatomic, strong) UITextView *logView;
 @property (nonatomic, strong) NSMutableString *logBuffer;
@@ -240,16 +240,16 @@ static const int kFBOSize = 512;
     self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.statusLabel];
 
-    self.copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.copyBtn setTitle:@"Copy Log" forState:UIControlStateNormal];
-    self.copyBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    [self.copyBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.copyBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.42 blue:0.86 alpha:1.0];
-    self.copyBtn.layer.cornerRadius = 8;
-    self.copyBtn.contentEdgeInsets = UIEdgeInsetsMake(6, 12, 6, 12);
-    self.copyBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.copyBtn addTarget:self action:@selector(onCopyLog) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:self.copyBtn];
+    UIButtonConfiguration *btnCfg = [UIButtonConfiguration filledButtonConfiguration];
+    btnCfg.title = @"Copy Log";
+    btnCfg.baseBackgroundColor = [UIColor colorWithRed:0.16 green:0.42 blue:0.86 alpha:1.0];
+    btnCfg.baseForegroundColor = [UIColor whiteColor];
+    btnCfg.contentInsets = NSDirectionalEdgeInsetsMake(6, 12, 6, 12);
+    btnCfg.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    self.logCopyButton = [UIButton buttonWithConfiguration:btnCfg primaryAction:nil];
+    self.logCopyButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.logCopyButton addTarget:self action:@selector(onCopyLog) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.logCopyButton];
 
     // Rendered FBO preview
     self.previewView = [[UIImageView alloc] init];
@@ -276,12 +276,12 @@ static const int kFBOSize = 512;
     [NSLayoutConstraint activateConstraints:@[
         [self.statusLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
-        [self.statusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.copyBtn.leadingAnchor constant:-8],
+        [self.statusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.logCopyButton.leadingAnchor constant:-8],
 
-        [self.copyBtn.centerYAnchor constraintEqualToAnchor:self.statusLabel.centerYAnchor],
-        [self.copyBtn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [self.logCopyButton.centerYAnchor constraintEqualToAnchor:self.statusLabel.centerYAnchor],
+        [self.logCopyButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
 
-        [self.previewView.topAnchor constraintEqualToAnchor:self.copyBtn.bottomAnchor constant:10],
+        [self.previewView.topAnchor constraintEqualToAnchor:self.logCopyButton.bottomAnchor constant:10],
         [self.previewView.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [self.previewView.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.72],
         [self.previewView.heightAnchor constraintEqualToAnchor:self.previewView.widthAnchor],
@@ -299,9 +299,13 @@ static const int kFBOSize = 512;
 
 - (void)onCopyLog {
     [UIPasteboard generalPasteboard].string = self.logBuffer;
-    [self.copyBtn setTitle:@"Copied!" forState:UIControlStateNormal];
+    UIButtonConfiguration *cfg = self.logCopyButton.configuration;
+    cfg.title = @"Copied!";
+    self.logCopyButton.configuration = cfg;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self.copyBtn setTitle:@"Copy Log" forState:UIControlStateNormal];
+        UIButtonConfiguration *c = self.logCopyButton.configuration;
+        c.title = @"Copy Log";
+        self.logCopyButton.configuration = c;
     });
 }
 
@@ -423,7 +427,6 @@ static const int kFBOSize = 512;
     };
     EGLContext glCtx = _eglCreateContext(_dpy, cfg, EGL_NO_CONTEXT, ctxAttr);
     if (glCtx == EGL_NO_CONTEXT) {
-        // Retry with default version
         const EGLint fallbackAttr[] = { EGL_NONE };
         glCtx = _eglCreateContext(_dpy, cfg, EGL_NO_CONTEXT, fallbackAttr);
     }
@@ -510,7 +513,6 @@ static const int kFBOSize = 512;
     EGLConfig cfg = NULL;
     EGLint numCfg = 0;
     if (!_eglChooseConfig(_dpy, esCfgAttr, &cfg, 1, &numCfg) || numCfg == 0) {
-        // Fallback: relax surface type for pure surfaceless
         const EGLint fallbackCfg[] = {
             EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
