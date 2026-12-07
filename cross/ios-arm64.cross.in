@@ -12,10 +12,10 @@ c_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SD
 cpp_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@']
 objc_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-fno-objc-arc']
 objcpp_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-fno-objc-arc']
-c_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-Wl,-no_warn_duplicate_libraries']
-cpp_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-Wl,-no_warn_duplicate_libraries']
-objc_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-Wl,-no_warn_duplicate_libraries']
-objcpp_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-Wl,-no_warn_duplicate_libraries']
+c_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-Wl,-no_warn_duplicate_libraries']
+cpp_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-Wl,-no_warn_duplicate_libraries']
+objc_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-Wl,-no_warn_duplicate_libraries']
+objcpp_link_args = ['-arch', 'arm64', '-miphoneos-version-min=16.0', '-isysroot', '@IOS_SDK@', '-lobjc', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-Wl,-no_warn_duplicate_libraries']
 
 [host_machine]
 system = 'darwin'
