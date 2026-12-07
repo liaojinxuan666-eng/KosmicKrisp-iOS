@@ -364,12 +364,12 @@ def fix_meson_darwin_dri(mesa: Path) -> None:
     if "# ios_adapt: keep with_dri" not in text:
         text = re.sub(
             r"(with_dri\s*=\s*)false(\s*\n)",
-            r"\1true # ios_adapt: keep with_dri\2",
+            r"\1with_gallium # ios_adapt: keep with_dri\2",
             text,
             count=1,
         )
         write_text(path, text)
-        print("[PATCHED] meson.build (keep with_dri = true on Darwin for EGL+Zink)")
+        print("[PATCHED] meson.build (keep with_dri = with_gallium on Darwin)")
     else:
         print("[OK] meson.build already adapted")
 
