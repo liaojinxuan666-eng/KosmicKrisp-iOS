@@ -1,0 +1,121 @@
+name: Build KosmicKrisp + Zink Test IPA (iOS arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Optional build-ios-zink.yml run ID (leave empty for latest success)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-test-zink-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download KosmicKrisp + Zink SDK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID="${{ inputs.run_id }}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list \
+              --workflow=build-ios-zink.yml \
+              --status=success \
+              --limit=1 \
+              --json databaseId \
+              --jq '.[0].databaseId')
+          fi
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "ERROR: No successful build-ios-zink.yml run found."
+            exit 1
+          fi
+          echo "Downloading SDK from run $RUN_ID..."
+          gh run download "$RUN_ID" -n KosmicKrisp-Zink-iOS-SDK-26.1.8 -D sdk
+          ls -la sdk/dylibs sdk/dylibs/dri
+
+      - name: Compile and package KosmicKrispZinkTest.ipa
+        run: |
+          set -euo pipefail
+          APP="Payload/KosmicKrispZinkTest.app"
+          mkdir -p "$APP/Frameworks/dri"
+
+          # 1. Compile UIKit test app (arm64 iOS 16.0+)
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=16.0 \
+            -fobjc-arc \
+            -O2 \
+            -framework UIKit \
+            -framework Foundation \
+            -framework QuartzCore \
+            -framework CoreGraphics \
+            -Wl,-rpath,@executable_path/Frameworks \
+            tests/zink_ios_test/main.m \
+            -o "$APP/KosmicKrispZinkTest"
+
+          # 2. Bundle KosmicKrisp + Zink dylibs
+          cp -f sdk/dylibs/libvulkan_kosmickrisp.dylib "$APP/Frameworks/"
+          cp -f sdk/dylibs/libgallium-26.1.8.dylib     "$APP/Frameworks/"
+          cp -f sdk/dylibs/libEGL.1.dylib              "$APP/Frameworks/"
+          cp -f sdk/dylibs/libGLESv2.2.dylib           "$APP/Frameworks/"
+          cp -f sdk/dylibs/dri/zink_dri.so             "$APP/Frameworks/dri/"
+
+          # 3. Generate Info.plist
+          cat > "$APP/Info.plist" << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>KosmicKrispZinkTest</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.kosmickrisp.zinktest</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>KK+Zink Test</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.0</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>MinimumOSVersion</key>
+            <string>16.0</string>
+            <key>UIDeviceFamily</key>
+            <array>
+              <integer>1</integer>
+              <integer>2</integer>
+            </array>
+            <key>UILaunchScreen</key>
+            <dict/>
+          </dict>
+          </plist>
+          EOF
+
+          # 4. Ad-hoc sign all dylibs and app bundle
+          for f in "$APP"/Frameworks/*.dylib "$APP"/Frameworks/dri/*.so; do
+            codesign --force --sign - "$f"
+          done
+          codesign --force --sign - "$APP"
+
+          # 5. Zip into .ipa
+          zip -qry KosmicKrispZinkTest.ipa Payload
+          ls -lh KosmicKrispZinkTest.ipa
+
+      - name: Upload KosmicKrispZinkTest.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: KosmicKrispZinkTest-ipa
+          path: KosmicKrispZinkTest.ipa
