@@ -26,10 +26,9 @@ def patch_wsi_metal_layer(mesa_dir: Path) -> None:
     if "TARGET_OS_IPHONE" in s:
         return
     s = ensure_include(s, "<TargetConditionals.h>")
-    lines = s.splitlines(keepends=True)
     out = []
     changed = False
-    for line in lines:
+    for line in s.splitlines(keepends=True):
         if "displaySyncEnabled" in line:
             out.append("#if !TARGET_OS_IPHONE\n")
             out.append(line)
@@ -57,14 +56,13 @@ def patch_kk_clc_meson(mesa_dir: Path) -> None:
         return
 
     start = m.start()
-    i = m.end() - 1  # points to '('
+    i = m.end() - 1
     depth = 0
     end = len(s)
     while i < len(s):
-        ch = s[i]
-        if ch == "(":
+        if s[i] == "(":
             depth += 1
-        elif ch == ")":
+        elif s[i] == ")":
             depth -= 1
             if depth == 0:
                 end = i + 1
@@ -97,13 +95,13 @@ def patch_mtl_device(mesa_dir: Path) -> None:
     # 1) MTLCopyAllDevices() -> MTLCreateSystemDefaultDevice() on iOS
     if "MTLCreateSystemDefaultDevice" not in s:
         s = re.sub(
-            r"NSArray<id<MTLDevice>>\s*\*\s*(\w+)\s*=\s*MTLCopyAllDevices\s*\(\s*\)\s*;",
+            r"NSArray<id<MTLDevice>>\s*\*\s*(\w+)\s*=\s*\[MTLCopyAllDevices\(\)\s+autorelease\]\s*;",
             (
                 "#if TARGET_OS_IPHONE\n"
-                "      id<MTLDevice> _sys_dev = MTLCreateSystemDefaultDevice();\n"
+                "      id<MTLDevice> _sys_dev = [MTLCreateSystemDefaultDevice() autorelease];\n"
                 r"      NSArray<id<MTLDevice>> *\1 = _sys_dev ? @[_sys_dev] : @[];" "\n"
                 "#else\n"
-                r"      NSArray<id<MTLDevice>> *\1 = MTLCopyAllDevices();" "\n"
+                r"      NSArray<id<MTLDevice>> *\1 = [MTLCopyAllDevices() autorelease];" "\n"
                 "#endif"
             ),
             s,
@@ -111,9 +109,10 @@ def patch_mtl_device(mesa_dir: Path) -> None:
 
     # 2) Broaden GPU family check to A11+ (MTLGPUFamilyApple4) alongside Metal3
     if "MTLGPUFamilyApple4" not in s:
-        s = s.replace(
-            "[device supportsFamily:MTLGPUFamilyMetal3]",
-            "([device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple4])",
+        s = re.sub(
+            r"\[([^\[\]]+)\s+supportsFamily:MTLGPUFamilyMetal3\]",
+            r"([\1 supportsFamily:MTLGPUFamilyMetal3] || [\1 supportsFamily:MTLGPUFamilyApple4])",
+            s,
         )
 
     # 3) macOS-only peerGroupID / peerIndex (with (void)device; to avoid unused variable warning)
@@ -136,9 +135,8 @@ def patch_mtl_device(mesa_dir: Path) -> None:
 
     # 4) Guard device.architecture (iOS 17+)
     if "device.architecture" in s and "@available(iOS 17.0" not in s:
-        lines = s.splitlines(keepends=True)
         out = []
-        for line in lines:
+        for line in s.splitlines(keepends=True):
             if "device.architecture" in line and "return" in line:
                 out.append("      if (@available(iOS 17.0, macOS 14.0, *)) {\n")
                 out.append("   " + line)
@@ -169,7 +167,11 @@ def patch_mtl_device(mesa_dir: Path) -> None:
 
     h = h_path.read_text()
     if "mtl_device_supports_tier2_argbufs" not in h:
-        h = h.rstrip() + "\n\nbool mtl_device_supports_tier2_argbufs(mtl_device *dev);\n"
+        h = (
+            h.rstrip()
+            + "\n\n#include <stdbool.h>\n"
+            + "bool mtl_device_supports_tier2_argbufs(mtl_device *dev);\n"
+        )
         h_path.write_text(h)
 
     print("[ios_adapt] patched mtl_device.{m,h} (A11+, iOS 16+, Tier2 query, 0 warnings)")
@@ -183,7 +185,6 @@ def patch_mtl_library(mesa_dir: Path) -> None:
 
     s = p.read_text()
 
-    # 1) Guard MTLLanguageVersion3_2 (iOS 18+) with iOS 17 (3.1) & iOS 16 (3.0) fallback
     target_lang = "comp_opts.languageVersion = MTLLanguageVersion3_2;"
     if target_lang in s and "MTLLanguageVersion3_1" not in s:
         s = s.replace(
@@ -200,22 +201,18 @@ def patch_mtl_library(mesa_dir: Path) -> None:
             1,
         )
 
-    # 2) Guard mathMode / mathFloatingPointFunctions (iOS 18+)
     lines = s.splitlines(keepends=True)
     out = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
+    for idx, line in enumerate(lines):
         if (
             ("comp_opts.mathMode" in line or "comp_opts.mathFloatingPointFunctions" in line)
-            and "@available" not in (lines[i - 1] if i > 0 else "")
+            and "@available" not in (lines[idx - 1] if idx > 0 else "")
         ):
             out.append("      if (@available(iOS 18.0, macOS 15.0, *)) {\n")
             out.append("   " + line)
             out.append("      }\n")
         else:
             out.append(line)
-        i += 1
 
     p.write_text("".join(out))
     print("[ios_adapt] patched mtl_library.m (iOS 16/17/18 languageVersion + mathMode guards)")
@@ -231,8 +228,6 @@ def patch_mtl_residency_set(mesa_dir: Path) -> None:
     if "@available(iOS 18.0" in s:
         return
 
-    # Wrap each C bridge function body in @available(iOS 18.0, macOS 15.0, *)
-    # On iOS 16-17: creation returns retained NSObject sentinel so kk_device succeeds & mtl_release frees cleanly.
     func_re = re.compile(
         r"^((?:mtl_residency_set\s*\*|void|bool)\s*\n?\s*mtl_\w*residency_set\w*\s*\([^)]*\)\s*\{)",
         flags=re.MULTILINE,
@@ -246,7 +241,6 @@ def patch_mtl_residency_set(mesa_dir: Path) -> None:
     last = 0
     for m in matches:
         pieces.append(s[last : m.end()])
-        # Find matching closing brace
         i = m.end()
         depth = 1
         while i < len(s) and depth > 0:
@@ -275,7 +269,6 @@ def patch_mtl_residency_set(mesa_dir: Path) -> None:
     p.write_text("".join(pieces))
     print("[ios_adapt] patched mtl_residency_set.m (iOS 16-17 sentinel fallback)")
 
-    # Also guard addResidencySet / removeResidencySet in mtl_command_queue.m if present
     cq = mesa_dir / "src/kosmickrisp/bridge/mtl_command_queue.m"
     if cq.exists():
         cqs = cq.read_text()
@@ -302,17 +295,22 @@ def patch_kk_physical_device(mesa_dir: Path) -> None:
     if "mtl_device_supports_tier2_argbufs" in s:
         return
 
-    # Add extern declaration near top after first #include block
-    decl = "\nextern bool mtl_device_supports_tier2_argbufs(mtl_device *dev);\n"
-    m_inc = re.search(r'(#include\s+"[^"]*mtl_device\.h"[^\n]*\n)', s)
-    if m_inc:
-        s = s[: m_inc.end()] + decl + s[m_inc.end() :]
-    else:
-        s = decl + s
+    m_init = re.search(
+        r"(result\s*=\s*vk_physical_device_init\s*\([^;]+;\s*\n\s*if\s*\(\s*result\s*!=\s*VK_SUCCESS\s*\)\s*\n?\s*goto\s+\w+\s*;)",
+        s,
+    )
+    if not m_init:
+        print("[ios_adapt] WARN: vk_physical_device_init anchor not found in kk_physical_device.c")
+        return
 
-    # Gate Tier 2 features & extensions right after vk_physical_device_init
+    # Auto-detect the exact mtl_device* expression used in the surrounding function
+    fn_start = s.rfind("\nkk_physical_device", 0, m_init.start())
+    window = s[max(0, fn_start) : m_init.start()]
+    m_dev = re.findall(r"mtl_device_\w+\(\s*([^,)\s]+)", window)
+    dev_expr = m_dev[-1] if m_dev else "mtl_dev"
+
     gate_code = (
-        "\n   if (!mtl_device_supports_tier2_argbufs(pdev->mtl_dev)) {\n"
+        f"\n   if (!mtl_device_supports_tier2_argbufs({dev_expr})) {{\n"
         "      pdev->vk.supported_features.bufferDeviceAddress = false;\n"
         "      pdev->vk.supported_features.runtimeDescriptorArray = false;\n"
         "      pdev->vk.supported_features.descriptorBindingPartiallyBound = false;\n"
@@ -321,16 +319,9 @@ def patch_kk_physical_device(mesa_dir: Path) -> None:
         "      pdev->vk.supported_extensions.EXT_buffer_device_address = false;\n"
         "   }\n"
     )
-    m_init = re.search(
-        r"(result\s*=\s*vk_physical_device_init\s*\([^;]+;\s*\n\s*if\s*\(\s*result\s*!=\s*VK_SUCCESS\s*\)\s*\n?\s*goto\s+\w+\s*;)",
-        s,
-    )
-    if m_init:
-        s = s[: m_init.end()] + gate_code + s[m_init.end() :]
-        p.write_text(s)
-        print("[ios_adapt] patched kk_physical_device.c (Tier 1 honest capability gating)")
-    else:
-        print("[ios_adapt] WARN: vk_physical_device_init anchor not found in kk_physical_device.c")
+    s = s[: m_init.end()] + gate_code + s[m_init.end() :]
+    p.write_text(s)
+    print(f"[ios_adapt] patched kk_physical_device.c (Tier 1 gating via {dev_expr})")
 
 
 def patch_zink_kosmickrisp_loader(mesa_dir: Path) -> None:
@@ -362,8 +353,6 @@ def patch_meson_darwin_dri(mesa_dir: Path) -> None:
     if "KosmicKrisp iOS: enable DRI" in s:
         return
 
-    anchor = "if with_egl and not (with_platform_android or with_platform_windows or with_platform_haiku)"
-    # Also match standard Mesa 26.1.8 EGL DRI check
     m = re.search(r"(^\s*if\s+not\s+with_dri\s+and\s+not\s+with_platform_haiku)", s, flags=re.MULTILINE)
     if m:
         inject = (
@@ -377,10 +366,8 @@ def patch_meson_darwin_dri(mesa_dir: Path) -> None:
         print("[ios_adapt] patched meson.build (with_dri=true for Darwin Gallium+EGL)")
         return
 
-    # Fallback anchor near `EGL requires DRI`
     m2 = re.search(r"([^\n]*EGL requires DRI[^\n]*)", s)
     if m2:
-        # Insert right before the enclosing `if`
         idx = s.rfind("\nif ", 0, m2.start())
         if idx != -1:
             inject = (
@@ -399,7 +386,6 @@ def patch_zink_no_moltenvk(mesa_dir: Path) -> None:
     if not zink_dir.exists():
         return
 
-    # 1) src/gallium/drivers/zink/meson.build
     mb = zink_dir / "meson.build"
     if mb.exists():
         s = mb.read_text()
@@ -416,17 +402,15 @@ def patch_zink_no_moltenvk(mesa_dir: Path) -> None:
             mb.write_text(s)
             print("[ios_adapt] patched src/gallium/drivers/zink/meson.build (removed moltenvk-dir error)")
 
-    # 2) Guard all `#include "MoltenVK/..."` under src/gallium/drivers/zink/
     for f in zink_dir.rglob("*"):
         if f.suffix not in (".c", ".h", ".cpp", ".py"):
             continue
         s = f.read_text()
         if "MoltenVK/" not in s or "HAVE_MOLTENVK" in s:
             continue
-        lines = s.splitlines(keepends=True)
         out = []
         changed = False
-        for line in lines:
+        for line in s.splitlines(keepends=True):
             if "#include" in line and "MoltenVK/" in line:
                 out.append("#ifdef HAVE_MOLTENVK\n")
                 out.append(line)
@@ -440,7 +424,6 @@ def patch_zink_no_moltenvk(mesa_dir: Path) -> None:
 
 
 def fix_warnings(mesa_dir: Path) -> None:
-    # 1) eglapi.c: fix -Wint-to-void-pointer-cast
     egl_api = mesa_dir / "src/egl/main/eglapi.c"
     if egl_api.exists():
         s = egl_api.read_text()
@@ -450,7 +433,6 @@ def fix_warnings(mesa_dir: Path) -> None:
             egl_api.write_text(s.replace(old, new, 1))
             print("[ios_adapt] fixed eglapi.c int-to-void-pointer-cast warning")
 
-    # 2) Remove deprecated `-undefined dynamic_lookup` on iOS under src/kosmickrisp/
     kk_root = mesa_dir / "src/kosmickrisp"
     if kk_root.exists():
         for mf in kk_root.rglob("meson.build"):
